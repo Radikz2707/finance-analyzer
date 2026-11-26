@@ -12,10 +12,9 @@ export default defineConfig({
     include: [
       'src/**/*.{test,spec}.{js,ts}',
       'gulp/tests/**/*.{test,spec}.{js,ts}',
-      // CLI-скрипты и их тесты (npm run chat и сопутствующие проверки)
       'scripts/**/*.{test,spec}.{js,ts}',
-      // Десктоп-приложение: только чистое IPC-ядро (без electron-импортов)
       'desktop/**/*.{test,spec}.{js,ts}',
+      'fixtures/**/*.test.{js,ts}',
     ],
     // Бенчмарки (.bench.ts) — не тесты: исключаем явно, чтобы они не попали
     // в основной прогон даже при расширении include.
@@ -25,6 +24,7 @@ export default defineConfig({
     alias: {
       '@': path.resolve(import.meta.dirname, './src/js'),
       '@components': path.resolve(import.meta.dirname, './src/components'),
+      '@fixtures': path.resolve(import.meta.dirname, './fixtures'),
     },
   },
 });

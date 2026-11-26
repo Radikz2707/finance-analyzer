@@ -1,6 +1,6 @@
 # 📊 Finance Analyzer — AI-анализатор инвестиционного портфеля
 
-<!-- актуализировано 2026-11-26: Phase 2 закрыта — B1b-P&L формула, B10-card-rule, B4-BOND-THRESHOLDS, golden-тесты, number-provenance -->
+<!-- актуализировано 2026-11-26: Phase 3.4 — фикстуры baseline-full/sources-fail, 32 golden-теста, 1802 passed -->
 <!-- актуализировано 2026-11-25: путь ai-advisor переименован в ai/ai-advisor, добавлены перенесённые модули -->
 <!-- актуализировано 2026-11-25: DataOrchestrator Phase 2 — 9 источников, batch moex-quotes, noDataMode, degradeSourcesOkRatio=0.7 -->
 
@@ -1346,14 +1346,22 @@ interface FieldDef {
 2. Golden-тесты должны запускаться ДО unit-тестов (быстрая проверка).
 3. Добавить snapshot-сравнение для HTML-рендера (minified, без дат).
 
-### 3.4 Фикстуры для стабильного тестирования
+### 3.4 Фикстуры для стабильного тестирования ✅
 
-**Проблема:** Тесты зависят от `createAsset()` с фиксированными данными, но
-`unrealizedProfitRub` может расходиться с `(currentPrice - balancePrice) * quantity`.
+**Статус:** Реализовано.
 
-**Задача:**
-1. Создать `fixtures/` с валидными наборами данных.
-2. Каждый фикстурный набор проходит `validateAssetConsistency()`.
-3. Заменить `createAsset()` на `fixtures.byName()`.
+**Наборы фикстур:**
+
+1. **baseline-full** — 14 активов портфеля с реальными значениями
+   (цены, доли, дефициты, обороты) из baseline-отчёта 25.11.2026.
+2. **baseline-sources-fail** — тот же портфель с инжекцией сбоя
+   moex-iss-reports (revenue → NO_DATA) для прогонов гейтов
+   на production-конфиге 85/0.5/0.7/0.5.
+
+**API:** `fixtures.byName('baseline-full')` вместо `createAsset()`.
+
+**Golden-тесты:** `fixtures.golden.test.ts` (21 тест) + `fixtures.strategy-counters.test.ts` (11 тестов) = 32 новых теста.
+
+**Подробности:** [fixtures/README.md](fixtures/README.md)
 
 © 2026 Радик Залалов. Все права защищены.

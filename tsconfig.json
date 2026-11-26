@@ -21,11 +21,13 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["node", "vitest/globals"]
+    "types": ["node", "vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "@fixtures": ["fixtures"]
+    },
+    "ignoreDeprecations": "6.0"
   },
-  "include": ["src/**/*"],
-  // src/js/modules/telegram-bot исключён из строгой проверки: модуль
-  // заблокирован для правок (.codeassistantignore), а его внутренняя
-  // индексация несовместима с noUncheckedIndexedAccess.
+  "include": ["src/**/*", "fixtures/**/*"],
   "exclude": ["node_modules", "dist", "archives", "src/js/modules/telegram-bot"]
 }
