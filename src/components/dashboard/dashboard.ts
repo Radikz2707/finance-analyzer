@@ -702,6 +702,7 @@ export class DashboardReportBuilder {
       marketValueWarningHtml: kpiData?.marketValueWarningHtml ?? '',
       totalDeposits: kpiData?.totalDeposits || 0,
       xirr: kpiData?.xirr,
+      totalNkd: kpiData?.totalNkd,
     });
   }
 }

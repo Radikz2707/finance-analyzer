@@ -41,8 +41,8 @@ describe('Golden-render: baseline-full — состав портфеля', () =>
   });
 
   it('содержит 4 STOCK и 10 BOND', () => {
-    const stocks = assets.filter((a) => a.assetType === 'STOCK');
-    const bonds = assets.filter((a) => a.assetType === 'BOND');
+    const stocks = assets.filter((a) => a.assetType === 'А');
+    const bonds = assets.filter((a) => a.assetType === 'О');
     expect(stocks.length).toBe(4);
     expect(bonds.length).toBe(10);
   });
@@ -73,10 +73,10 @@ describe('Golden-render: baseline-full — priorityBlock', () => {
   const fixture = byName('baseline-full');
   const assets = fixture.assets as AssetAnalysis[];
 
-  it('priorityBlock содержит BUY-активы (InterRAO, Tatneft)', () => {
+  it('priorityBlock содержит BUY-активы (ИнтерРАОао, Татнфт)', () => {
     const result = buildAssetsTablesAndBars(assets);
-    expect(result.priorityBlock).toContain('InterRAO');
-    expect(result.priorityBlock).toContain('Tatneft');
+    expect(result.priorityBlock).toContain('ИнтерРАОао');
+    expect(result.priorityBlock).toContain('Татнфт');
   });
 
   it('priorityBlock содержит заголовок "Покупки"', () => {
@@ -86,8 +86,8 @@ describe('Golden-render: baseline-full — priorityBlock', () => {
 
   it('сортировка по дефициту: IRAO выше TATN', () => {
     const result = buildAssetsTablesAndBars(assets);
-    const iraoIdx = result.priorityBlock.indexOf('InterRAO');
-    const tatnIdx = result.priorityBlock.indexOf('Tatneft');
+    const iraoIdx = result.priorityBlock.indexOf('ИнтерРАОао');
+    const tatnIdx = result.priorityBlock.indexOf('Татнфт');
     expect(iraoIdx).toBeLessThan(tatnIdx);
   });
 
@@ -151,19 +151,19 @@ describe('Golden-render: baseline-full — купонно-дивидендный
   const assets = fixture.assets as AssetAnalysis[];
 
   it('Купонная часть > 0: сумма НКД облигаций ~36880', () => {
-    const bonds = assets.filter((a) => a.assetType === 'BOND');
+    const bonds = assets.filter((a) => a.assetType === 'О');
     const totalCoupons = bonds.reduce((sum, b) => sum + (b.nkdRub || 0), 0);
     // 42391.12 gross → net = 42391.12 * 0.87 = 36880.27
     expect(totalCoupons).toBeGreaterThan(30000);
   });
 
   it('Дивидендная часть > 0: 4 акции с дивидендами', () => {
-    const stocks = assets.filter((a) => a.assetType === 'STOCK');
+    const stocks = assets.filter((a) => a.assetType === 'А');
     expect(stocks.length).toBe(4);
   });
 
   it('Итого чистый доход > 50000: НКД + купоны + дивиденды', () => {
-    const bonds = assets.filter((a) => a.assetType === 'BOND');
+    const bonds = assets.filter((a) => a.assetType === 'О');
     const totalNkd = bonds.reduce((sum, b) => sum + (b.nkdRub || 0), 0);
     // nkdRub в фикстуре = gross купоны LTM (42391.12), не 3454 (НКД)
     expect(totalNkd).toBeGreaterThan(30000);
@@ -186,7 +186,7 @@ describe('Golden-render: baseline-sources-fail — NO_DATA инжекция', ()
 
   it('couponRub → undefined для облигаций', () => {
     const fail = byName('baseline-sources-fail').assets as AssetAnalysis[];
-    const bonds = fail.filter((a) => a.assetType === 'BOND');
+    const bonds = fail.filter((a) => a.assetType === 'О');
     for (const bond of bonds) {
       expect(bond.couponRub).toBeUndefined();
     }
@@ -194,7 +194,7 @@ describe('Golden-render: baseline-sources-fail — NO_DATA инжекция', ()
 
   it('nkdRub → null для облигаций (NO_DATA, не 0)', () => {
     const fail = byName('baseline-sources-fail').assets as AssetAnalysis[];
-    const bonds = fail.filter((a) => a.assetType === 'BOND');
+    const bonds = fail.filter((a) => a.assetType === 'О');
     for (const bond of bonds) {
       // NO_DATA — null, не 0. Рендер «—» по правилу B3 для обоих.
       expect(bond.nkdRub).toBeNull();

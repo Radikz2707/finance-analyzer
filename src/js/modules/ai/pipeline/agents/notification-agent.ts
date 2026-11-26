@@ -2004,21 +2004,24 @@ export class NotificationAgent extends AgentBase {
       '🛡️ Стратег — Правила защиты</h3>';
 
     // Сводка с долями сегментов
-    // ИСПРАВЛЕНИЕ Этап 2: REDUCE считается ТОЛЬКО как продажа/сокращение, НЕ как покупка.
-    // BUY, SELL, REDUCE, EXIT — каждая категория отдельно.
-    // STABLE не входит в тип AiAction finalAction, поэтому не проверяем его.
-    const buyCount = strategist.decisions.filter(
-      (d) => d.finalAction === 'BUY',
-    ).length;
-    const sellCount = strategist.decisions.filter(
-      (d) =>
-        d.finalAction === 'SELL' ||
-        d.finalAction === 'REDUCE' ||
-        d.finalAction === 'EXIT',
-    ).length;
-    const holdCount = strategist.decisions.filter(
-      (d) => d.finalAction === 'HOLD',
-    ).length;
+    // ИСПРАВЛЕНИЕ B11: счётчики из карточек (PortfolioMath), не из AI proposals.
+    // Сопоставляем decisions → assetsAnalysis по тикеру.
+    const tickerToAsset = new Map(assetsAnalysis.map((a) => [a.ticker.toUpperCase(), a]));
+    const buyCount = strategist.decisions.filter((d) => {
+      const asset = tickerToAsset.get(d.ticker.toUpperCase());
+      return asset ? resolveCardAction(asset) === 'BUY' : false;
+    }).length;
+    const sellCount = strategist.decisions.filter((d) => {
+      const asset = tickerToAsset.get(d.ticker.toUpperCase());
+      if (!asset) return false;
+      const card = resolveCardAction(asset);
+      return card === 'REDUCE' || card === 'EXIT';
+    }).length;
+    const holdCount = strategist.decisions.filter((d) => {
+      const asset = tickerToAsset.get(d.ticker.toUpperCase());
+      if (!asset) return false;
+      return resolveCardAction(asset) === 'HOLD';
+    }).length;
 
     html +=
       '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px;">' +
@@ -2053,14 +2056,14 @@ export class NotificationAgent extends AgentBase {
       '</tr></thead><tbody>';
 
     for (const d of strategist.decisions) {
+      const asset = tickerToAsset.get(d.ticker.toUpperCase());
+      const cardAction = asset ? resolveCardAction(asset) : null;
       const actionColor =
-        d.finalAction === 'BUY' || d.finalAction === 'HOLD'
+        cardAction === 'BUY'
           ? '#56d364'
-          : d.finalAction === 'SELL' ||
-              d.finalAction === 'REDUCE' ||
-              d.finalAction === 'EXIT'
+          : cardAction === 'REDUCE' || cardAction === 'EXIT'
             ? '#ff7b72'
-            : '#8b949e';
+            : '#e3b341';
 
       // Формируем примечание с данными о просадке и концентрации
       let note = d.note || '';
@@ -2082,7 +2085,7 @@ export class NotificationAgent extends AgentBase {
         `<td style="padding:6px 8px;text-align:right;color:#8b949e;">${fmtPct(d.concentrationPercent)}</td>` +
         `<td style="padding:6px 8px;text-align:right;color:${d.drawdownPercent !== null ? (d.drawdownPercent < -30 ? '#ff7b72' : d.drawdownPercent < 0 ? '#e3b341' : '#56d364') : '#8b949e'};font-weight:bold;">${fmtPct(d.drawdownPercent)}</td>` +
         `<td style="padding:6px 8px;color:#8b949e;font-size:11px;">${d.suggestedAction || '—'}</td>` +
-        `<td style="padding:6px 8px;color:${actionColor};font-weight:bold;">${d.finalAction || '—'}</td>` +
+        `<td style="padding:6px 8px;color:${actionColor};font-weight:bold;">${cardAction || d.finalAction || '—'}</td>` +
         `<td style="padding:6px 8px;color:#8b949e;font-size:11px;">${note}</td>` +
         '</tr>';
     }

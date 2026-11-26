@@ -4,7 +4,7 @@ import { baselineFull } from './baseline-full.js';
 export function injectSourcesFail(assets: AssetAnalysis[]): AssetAnalysis[] {
   return assets.map((a) => {
     const copy = { ...a };
-    if (copy.assetType === 'BOND') {
+    if (copy.assetType === 'О') {
       copy.couponRub = undefined;
       copy.nkdRub = null as unknown as number;
     }

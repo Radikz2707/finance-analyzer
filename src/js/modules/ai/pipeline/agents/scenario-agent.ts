@@ -351,7 +351,7 @@ export class ScenarioAgent extends AgentBase {
       rationale: 'Базовый сценарий: текущая структура без изменений.',
     });
 
-    // S2: Предложение AI (если есть изменения)
+    // S2: Предложение AI — всегда строим (даже если proposed пуст, это показывает baseline с AI-предложением)
     if (proposed.length > 0) {
       scenarios.push(
         this.buildAiProposalScenario(
@@ -363,6 +363,26 @@ export class ScenarioAgent extends AgentBase {
           freeCash,
         ),
       );
+    } else {
+      // S2 без изменений = baseline с AI-предложением (пустым)
+      scenarios.push({
+        id: 'S2_ai',
+        title: 'AI-предложение — нет изменений',
+        changes: [],
+        structureDeviationPct: baselineDeviation,
+        projectedUnrealizedPnL: baselinePnL,
+        realizedPnLRub: 0,
+        totalPnLRub: baselinePnL,
+        pnlDeltaVsBaselineRub: 0,
+        structureImproved: false,
+        estimatedRealizedTaxRub: 0,
+        pnlCalculationStatus: this.calcPnlStatus(assets, []),
+        fundingStatus: baselineFunding.status,
+        remainingCashRub: baselineFunding.remainingCash,
+        cashDiagnostics: baselineFunding.diagnostics,
+        verdict: 'NEUTRAL',
+        rationale: 'AI-предложение: нет изменений структуры.',
+      });
     }
 
     // S3: Оптимизированный — не фиксируем глубокие убытки
@@ -395,6 +415,14 @@ export class ScenarioAgent extends AgentBase {
     );
     if (flexible && flexible.changes.length > 0) {
       scenarios.push(flexible);
+    } else if (flexible) {
+      // S4 без изменений = гибкий сценарий без действий
+      scenarios.push({
+        ...flexible,
+        title: 'Гибкий — докупка дефицита с продажей прибыльных позиций',
+        changes: [],
+        rationale: 'Гибкий сценарий: нет достаточного финансирования для изменений.',
+      });
     }
 
     // B1b: логирование P&L breakdown для каждого сценария
@@ -590,9 +618,9 @@ export class ScenarioAgent extends AgentBase {
     const verdict: ScenarioResult['verdict'] =
       funding.status === 'INSUFFICIENT'
         ? 'WORSENS'
-        : improved && realizedPnL > -1000
+        : improved && totalPnLRub >= baselinePnL
           ? 'IMPROVES'
-          : realizedPnL < -1000
+          : totalPnLRub < baselinePnL - 1000
             ? 'WORSENS'
             : 'NEUTRAL';
 
