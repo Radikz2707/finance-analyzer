@@ -30,7 +30,10 @@ import type {
 } from '../../../shared/python-engine/types.js';
 import { getCbrKeyRate } from '../../../ai/ai-advisor/cbr-rate.js';
 import type { CbrRateData } from '../../../ai/ai-advisor/cbr-rate.js';
-import { LiquidityAnalyzer } from '../../../ai/ai-advisor/liquidity-analyzer.js';
+import {
+  LiquidityAnalyzer,
+  BOND_THRESHOLDS,
+} from '../../../ai/ai-advisor/liquidity-analyzer.js';
 import type { LiquidityAnalysis } from '../../../ai/ai-advisor/liquidity-analyzer.js';
 import { positionsRepo, newsRepo } from '../../../db/db-manager/db-manager.js';
 import { getLogger } from '../../../shared/logger/index.js';
@@ -687,13 +690,73 @@ export class DataAgent extends AgentBase {
       });
 
       if (liquidityAssets.length > 0) {
-        const analyzer = new LiquidityAnalyzer();
-        liquidityAnalysis = analyzer.analyze(liquidityAssets);
+        // B4: Разделяем акции и облигации — разные пороги ликвидности
+        const isBondAsset = (ticker: string): boolean => {
+          const t = ticker.toUpperCase();
+          return (
+            t.startsWith('RU') &&
+            t.length === 12 &&
+            aggregated.some(
+              (a) =>
+                a.ticker.toUpperCase() === t &&
+                (a.assetType === 'О' || a.assetType === 'Облигация'),
+            )
+          );
+        };
+
+        const stockAssets = liquidityAssets.filter(
+          (a) => !isBondAsset(a.ticker),
+        );
+        const bondAssets = liquidityAssets.filter((a) => isBondAsset(a.ticker));
+
+        const stockAnalysis =
+          stockAssets.length > 0
+            ? new LiquidityAnalyzer().analyze(stockAssets)
+            : null;
+        const bondAnalysis =
+          bondAssets.length > 0
+            ? new LiquidityAnalyzer(BOND_THRESHOLDS).analyze(bondAssets)
+            : null;
+
+        const mergedAnalysis: LiquidityAnalysis = {
+          assets: [
+            ...(stockAnalysis?.assets ?? []),
+            ...(bondAnalysis?.assets ?? []),
+          ],
+          warnings: [
+            ...(stockAnalysis?.warnings ?? []),
+            ...(bondAnalysis?.warnings ?? []),
+          ],
+          recommendations: [
+            ...(stockAnalysis?.recommendations ?? []),
+            ...(bondAnalysis?.recommendations ?? []),
+          ],
+          summary: {
+            totalMarketValue:
+              (stockAnalysis?.summary.totalMarketValue ?? 0) +
+              (bondAnalysis?.summary.totalMarketValue ?? 0),
+            highLiquidityPct: stockAnalysis?.summary.highLiquidityPct ?? 0,
+            mediumLiquidityPct: stockAnalysis?.summary.mediumLiquidityPct ?? 0,
+            lowLiquidityPct: stockAnalysis?.summary.lowLiquidityPct ?? 0,
+            criticalLiquidityPct:
+              stockAnalysis?.summary.criticalLiquidityPct ?? 0,
+            unknownCount:
+              (stockAnalysis?.summary.unknownCount ?? 0) +
+              (bondAnalysis?.summary.unknownCount ?? 0),
+            deadAssetsCount:
+              (stockAnalysis?.summary.deadAssetsCount ?? 0) +
+              (bondAnalysis?.summary.deadAssetsCount ?? 0),
+            status:
+              stockAnalysis?.summary.status ??
+              (bondAnalysis?.summary.status ?? 'HEALTHY'),
+          },
+        };
+        liquidityAnalysis = mergedAnalysis;
         this.log.info(
-          `[DataAgent] 📊 Ликвидность: статус=${liquidityAnalysis.summary.status}, ` +
-            `HIGH=${liquidityAnalysis.summary.highLiquidityPct.toFixed(0)}%, ` +
-            `LOW=${liquidityAnalysis.summary.lowLiquidityPct.toFixed(0)}%, ` +
-            `CRITICAL=${liquidityAnalysis.summary.criticalLiquidityPct.toFixed(0)}%`,
+          `[DataAgent] 📊 Ликвидность: статус=${mergedAnalysis.summary.status}, ` +
+            `HIGH=${mergedAnalysis.summary.highLiquidityPct.toFixed(0)}%, ` +
+            `LOW=${mergedAnalysis.summary.lowLiquidityPct.toFixed(0)}%, ` +
+            `CRITICAL=${mergedAnalysis.summary.criticalLiquidityPct.toFixed(0)}%`,
         );
         if (liquidityAnalysis.warnings.length > 0) {
           this.log.warn(

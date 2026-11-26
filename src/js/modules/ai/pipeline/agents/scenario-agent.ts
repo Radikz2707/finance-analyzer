@@ -284,6 +284,50 @@ export class ScenarioAgent extends AgentBase {
     const baselineDeviation = this.calcStructureDeviation(assets);
     const baselinePnL = this.sumUnrealizedPnL(assets);
 
+    // B1b: детальное логирование P&L для сверки с отчётом
+    const assetsPnL = assets.map((a) => {
+      const hasPrices = (a.currentPrice != null && a.currentPrice > 0) &&
+                        (a.balancePrice != null && a.balancePrice > 0);
+      const unrealizedCalc = hasPrices
+        ? ((a.currentPrice ?? 0) - (a.balancePrice ?? 0)) * (a.quantity ?? 0)
+        : undefined; // NO_DATA — позиция исключается
+      return {
+        ticker: a.ticker,
+        unrealizedExcel: a.unrealizedProfitRub,
+        unrealizedCalc,
+        currentPrice: a.currentPrice,
+        balancePrice: a.balancePrice,
+        quantity: a.quantity,
+        status: a.status,
+        assetType: a.assetType,
+        currentPercent: a.currentPercent,
+      };
+    });
+    console.log(
+      '[SCENARIO_B1B] baselinePnL=' + baselinePnL + ' ' +
+        '(расчёт: (currentPrice - balancePrice) * quantity)',
+    );
+    console.log(
+      '[SCENARIO_B1B] assetsPnL: ' +
+        JSON.stringify(
+          assetsPnL.map((a) => ({
+            ticker: a.ticker,
+            unrealizedExcel: a.unrealizedExcel,
+            unrealizedCalc: a.unrealizedCalc,
+            status: a.status,
+            currentPercent: a.currentPercent,
+          })),
+        ),
+    );
+    console.log(
+      '[SCENARIO_B1B] stocksUnrealized=' +
+        Math.round(
+          assetsPnL
+            .filter((a) => a.assetType === 'А' || a.assetType === 'Акция')
+            .reduce((s, a) => s + (a.unrealizedCalc ?? 0), 0),
+        ),
+    );
+
     const scenarios: ScenarioResult[] = [];
 
     // S1: Baseline — удержание
@@ -351,6 +395,19 @@ export class ScenarioAgent extends AgentBase {
     );
     if (flexible && flexible.changes.length > 0) {
       scenarios.push(flexible);
+    }
+
+    // B1b: логирование P&L breakdown для каждого сценария
+    for (const scenario of scenarios) {
+      console.log(
+        `[SCENARIO_B1B] id=${scenario.id} ` +
+          `projectedUnrealizedPnL=${scenario.projectedUnrealizedPnL} ` +
+          `realizedPnLRub=${scenario.realizedPnLRub} ` +
+          `totalPnLRub=${scenario.totalPnLRub} ` +
+          `pnlDeltaVsBaselineRub=${scenario.pnlDeltaVsBaselineRub} ` +
+          `structureDeviationPct=${scenario.structureDeviationPct} ` +
+          `verdict=${scenario.verdict}`,
+      );
     }
 
     // Диагностика источника кэша по каждому сценарию (логика не меняется).
@@ -784,10 +841,25 @@ export class ScenarioAgent extends AgentBase {
     return Math.round(dev * 10) / 10;
   }
 
-  /** Суммарный нереализованный P&L */
+  /** Суммарный нереализованный P&L — БАЗА ДЛЯ СЦЕНАРИЕВ.
+   *
+   * Формула: (currentPrice - balancePrice) * quantity.
+   * Явная проверка: если currentPrice ИЛИ balancePrice null/0 → NO_DATA,
+   * позиция исключается из расчёта (не подменяется Excel-значением).
+   *
+   * B1b-фикс: единая формула с applyChanges() — иначе baselinePnL и
+   * projectedUnrealizedPnL считают по-разному.
+   */
   private sumUnrealizedPnL(assets: AssetAnalysis[]): number {
     return Math.round(
-      assets.reduce((sum, a) => sum + (a.unrealizedProfitRub ?? 0), 0),
+      assets.reduce((sum, a) => {
+        const hasPrices = (a.currentPrice != null && a.currentPrice > 0) &&
+                          (a.balancePrice != null && a.balancePrice > 0);
+        const calc = hasPrices
+          ? ((a.currentPrice ?? 0) - (a.balancePrice ?? 0)) * (a.quantity ?? 0)
+          : 0; // NO_DATA — позиция исключается (не Excel fallback)
+        return sum + calc;
+      }, 0),
     );
   }
 

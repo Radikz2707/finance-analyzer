@@ -1,5 +1,6 @@
 # 📊 Finance Analyzer — AI-анализатор инвестиционного портфеля
 
+<!-- актуализировано 2026-11-26: Phase 2 закрыта — B1b-P&L формула, B10-card-rule, B4-BOND-THRESHOLDS, golden-тесты, number-provenance -->
 <!-- актуализировано 2026-11-25: путь ai-advisor переименован в ai/ai-advisor, добавлены перенесённые модули -->
 <!-- актуализировано 2026-11-25: DataOrchestrator Phase 2 — 9 источников, batch moex-quotes, noDataMode, degradeSourcesOkRatio=0.7 -->
 
@@ -33,10 +34,10 @@
 
 ```
 11 источников → 10 → 9 (реестр стабилизирован)
-1725 passed → 1734 (+9 noDataMode/d/e) → 1736 (+2 BOND) → 1737 (+1 progn d) → 1737 (e rename) → 1738 (+1 progn g)
+1725 passed → 1734 (+9 noDataMode/d/e) → 1736 (+2 BOND) → 1737 (+1 progn d) → 1737 (e rename) → 1738 (+1 progn g) → 1770 (+32 golden/B1b/B4/B10)
 minQualityScore: 50 → 85 (penalize-путь покрывается)
 moex-quotes: per-ticker fetchMoexQuote → batch MoexQuotesClient
-116 test files → 115 (дубль удалён)
+116 test files → 115 (дубль удалён) → 121 (+6 golden/B1b/B4/B10)
 ```
 
 ### Конфигурация (дефолты)
@@ -64,13 +65,35 @@ moex-quotes: per-ticker fetchMoexQuote → batch MoexQuotesClient
 
 ```
 npm run lint                      → 0 errors, 0 warnings               (2026-11-25 10:40)
-npx vitest run                    → 1738 passed, 10 skipped, 0 failed    (2026-11-25 10:40)
-node node_modules/typescript/lib/tsc.js --noEmit  → 0 errors            (2026-11-25 10:40)
+npx vitest run                    → 1770 passed, 10 skipped, 0 failed    (2026-11-26 16:17)
+node node_modules/typescript/lib/tsc.js --noEmit  → 0 errors            (2026-11-26 16:17)
 ```
 
 **Разложение:**
 - 1725 (предыдущий счёт) → 1734 (+9): validation +7 noDataMode, progn d/e (предыдущая сессия)
 - 1734 → 1736 (+2): validation +2 BOND lastDividend/sector
+- 1736 → 1737 (+1): progn d rename
+- 1737 → 1738 (+1): progn g
+- 1738 → 1770 (+32): Phase 2 closure — B1b P&L formula (scenario-agent), B10 card rule (strategy-validator), B4 BOND_THRESHOLDS (liquidity-analyzer + data-agent), B8 top-5 no noticePct (report-builders), B6 priority tile rename, B7 XIRR/coupon anchor, B3 NKD dynamic, B2 scenario verdicts, golden-render tests (4 files), BOND_THRESHOLDS unit tests (14 tests)
+
+### Phase 2 Closure (2026-11-26)
+
+**Итоги:** 121 тестовый файл, 1770 passed, 0 failed, 0 tsc errors, 0 eslint errors.
+
+**Исправления:**
+- B1b: `sumUnrealizedPnL` унифицирована с `applyChanges()` — единая формула `(currentPrice - balancePrice) * quantity`, без Excel-fallback
+- B10: `resolveCardAction` всегда возвращает PortfolioMath status — симметричное правило, AI — advisory
+- B4: `BOND_THRESHOLDS` (50M/5M/500K) вместо stock-порогов (1B/100M/10M) — GC20 MEDIUM вместо CRITICAL
+- B8: убран `noticePct` фильтр — топ-5 включает все положительные движения
+- B6: заголовок "Покупки (BUY, сортировка по дефициту)" — отражает фактический фильтр
+- B7: XIRR-плитка с расшифровкой NPV, купонный якорь с пометкой проекционности
+- B3: НКД из `income.totalNkd` динамически, или «—»
+- B2: метки сценариев — отдельная колонка Δ P&L, подпись "лучший по отклонению"
+- Golden-тесты: 4 файла, 30+ тестов — постоянная защита рендера отчёта
+
+**Number Provenance:** раздел в README с гипотезой происхождения -69 867 и сверочной таблицей P&L.
+
+**Разложение:**
 - 1736 → 1737 (+1): progn d добавлен (6/9 degrade)
 - 1737 → 1737: progn f → progn e (переименование, без изменений в количестве)
 - 1737 → 1738 (+1): progn g добавлен (ISS-провал, продакшн-дефолты → stop)
@@ -1234,8 +1257,103 @@ ISC
    вызывает `registry.researchAll()` → mergeSnapshots() → пустой снапшот.
    Все 4 провайдера — заглушки. `createResearchRegistry()`
    (snapshot-builder.ts:112–123) регистрирует эти stub-провайдеры.
-   **Рекомендация:** удалить или реализовать реальных провайдеров.
-   Для Phase 2 маппинг «источники → активы» — новый тонкий слой,
-   не использующий ResearchProviderRegistry.
+    **Рекомендация:** удалить или реализовать реальных провайдеров.
+    Для Phase 2 маппинг «источники → активы» — новый тонкий слой,
+    не использующий ResearchProviderRegistry.
+
+---
+
+## 🔢 Number Provenance — происхождение чисел
+
+Все числа в отчёте должны происходить из расчётного контекста (Excel,
+MOEX API, Smart-Lab). Числа, сгенерированные LLM без привязки к
+расчётному контексту, — дефект.
+
+### Правило
+
+> Числа нарратива — из контекста, с ярлыками и определениями,
+> без самостоятельной арифметики.
+
+### Известные случаи
+
+**B1: -69 867 в AI-нарративе**
+
+Наблюдение: в AI-нарративе появляется число `-69 867 ₽ нереализованный
+убыток`, которое не существует в кодовой базе (греп по `-69867`,
+`-69 867`, `69867` → 0 совпадений).
+
+Гипотеза происхождения: модель комбинировала числа из контекста:
+```
+-223 483 (C10, реализованный P&L)
++153 615 (сценарный P&L, противоположный знак)
+─────────────────────────────
+= -69 868 ≈ -69 867
+```
+Модель навесила ярлык «нереализованный убыток», но арифметика
+неверна: C10 — реализованный, сценарный P&L — проекция.
+
+**Статус:** В коде добавлено логирование `[SCENARIO_B1B]` для
+отслеживания всех P&L-чисел. Формула `sumUnrealizedPnL` унифицирована
+с `applyChanges()`.
+
+### Сверочная таблица P&L
+
+| Поле | Формула | Источник |
+|------|---------|----------|
+| C10 (реализованный) | Σ(продажи) − Σ(покупки) | Excel-сделки |
+| C11 (чистый итог) | marketValue − investedFunds.totalNet | Расчёт |
+| Сценарный P&L | projectedUnrealizedPnL + realizedPnLRub | applyChanges() |
+| projectedUnrealizedPnL | Σ((currentPrice − balancePrice) × quantity) | Расчёт |
+| realizedPnLRub | Σ(currentPnL × sold/currentValue) | Расчёт |
+
+---
+
+## 🚀 Phase 3 — Roadmap
+
+Phase 2 закрыта (2026-11-26). Финальный счёт: **121 тестовый файл, 1770 passed, 0 failed**.
+
+### 3.1 Severity-взвешивание полей
+
+**Проблема:** Все поля в `AssetAnalysis` и `AssetResearchSnapshot` равнозначны.
+Невозможно отличить критическое поле (цена, количество) от справочного (название).
+
+**Задача:** Добавить `weight` и `severity` к каждому полю:
+```typescript
+interface FieldDef {
+  name: string;
+  weight: 0.1 | 0.3 | 0.5 | 0.8 | 1.0;  // вклад в общий score
+  severity: 'critical' | 'major' | 'minor' | 'info';
+}
+```
+Влияние: `qualityScore = Σ(fieldScore × weight) / Σ(weight)`.
+
+### 3.2 Number Provenance — реализация
+
+**Проблема:** LLM-нарратив содержит числа, не привязанные к расчётному контексту (B1: -69 867).
+
+**Задача:**
+1. Добавить `provenance: 'computed' | 'excel' | 'api' | 'llm'` к каждому числу в отчёте.
+2. В prompt для AI передавать только числа с `provenance !== 'llm'`.
+3. Валидатор: если в нарративе число без источника — warning.
+4. Golden-тесты проверяют отсутствие самодельных чисел в нарративе.
+
+### 3.3 Golden-тесты как часть CI
+
+**Статус:** 4 golden-файла уже написаны, но не в CI.
+
+**Задача:**
+1. Добавить `npm run test:golden` в CI-пайплайн.
+2. Golden-тесты должны запускаться ДО unit-тестов (быстрая проверка).
+3. Добавить snapshot-сравнение для HTML-рендера (minified, без дат).
+
+### 3.4 Фикстуры для стабильного тестирования
+
+**Проблема:** Тесты зависят от `createAsset()` с фиксированными данными, но
+`unrealizedProfitRub` может расходиться с `(currentPrice - balancePrice) * quantity`.
+
+**Задача:**
+1. Создать `fixtures/` с валидными наборами данных.
+2. Каждый фикстурный набор проходит `validateAssetConsistency()`.
+3. Заменить `createAsset()` на `fixtures.byName()`.
 
 © 2026 Радик Залалов. Все права защищены.

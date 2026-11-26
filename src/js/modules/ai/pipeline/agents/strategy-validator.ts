@@ -16,6 +16,8 @@
  */
 
 import type { AssetAnalysis } from '../../../portfolio/portfolio-math/portfolio-math.js';
+export type { AssetAnalysis } from '../../../portfolio/portfolio-math/portfolio-math.js';
+export type { StrategistDecision } from './strategist-agent.js';
 import type { AiAction } from '../../../research/types.js';
 import type {
   InvestmentStrategy,
@@ -133,15 +135,19 @@ function isBuyStep(action: string): boolean {
   return /^(купить|докупить|нарастить)/i.test((action ?? '').trim());
 }
 
-/** Действие карточки: приоритет — финальное действие стратега, иначе статус математики. */
+/** Действие карточки: всегда определяет PortfolioMath (математика портфеля).
+ *
+ * B10: AI-решения — advisory (рекомендация), но карточка определяется
+ * статусом PortfolioMath. Это симметрично: IRAO/TATN — BUY, ОФЗ/SBER —
+ * HOLD, PLZL — REDUCE. AI может советовать другое, но карточка отражает
+ * фактический дефицит/профицит доли.
+ */
 export function resolveCardAction(
   asset: AssetAnalysis,
-  decision?: StrategistDecision | null,
+  _decision?: StrategistDecision | null,
 ): AiAction | null {
-  if (decision) {
-    return decision.finalAction;
-  }
-
+  // B10: AI-решение — advisory, не влияет на карточку.
+  // Карточка всегда определяется PortfolioMath status.
   switch (asset.status) {
     case 'BUY':
     case 'NEW':

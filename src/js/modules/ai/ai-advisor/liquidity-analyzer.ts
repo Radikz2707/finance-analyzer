@@ -109,6 +109,19 @@ export const DEFAULT_THRESHOLDS: LiquidityThresholds = {
   lowRatioMin: 0.001, // 0.1%
 };
 
+/**
+ * Пороги ликвидности для облигаций — ниже чем для акций,
+ * т.к. обороты облигаций на MOEX обычно меньше.
+ */
+export const BOND_THRESHOLDS: LiquidityThresholds = {
+  highTurnoverMin: 5e7, // 50 млн ₽/день
+  mediumTurnoverMin: 5e6, // 5 млн ₽/день
+  lowTurnoverMin: 5e5, // 500 тыс ₽/день
+  highRatioMin: 0.05, // 5%
+  mediumRatioMin: 0.01, // 1%
+  lowRatioMin: 0.001, // 0.1%
+};
+
 // ──────────────────────────────────────────────
 // 3. Основной анализатор
 // ──────────────────────────────────────────────

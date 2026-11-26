@@ -89,18 +89,18 @@ describe('buildQuotesBlock — изменение дня (fail-closed)', () => {
   });
 });
 
-describe('buildQuotesBlock — порог заметности anomaly.noticePct', () => {
-  it('движение 0,4% не попадает в топ и помечается шумом', () => {
+describe('buildQuotesBlock — топ роста/падения без порога заметности', () => {
+  it('движение 0,4% попадает в топ роста (порог убран)', () => {
     const result = buildQuotesBlock([
-      quote({ ticker: 'SBER', dailyDynamicsPercent: 0.4 }),
-      quote({ ticker: 'GAZP', dailyDynamicsPercent: -0.6 }),
+      quote({ ticker: 'SBER', shortName: 'Сбербанк', dailyDynamicsPercent: 0.4 }),
+      quote({ ticker: 'GAZP', shortName: 'Газпром', dailyDynamicsPercent: -0.6 }),
     ]);
 
-    expect(result.topGainers).toContain('Нет акций с положительной динамикой');
-    expect(result.topLosers).toContain('Нет акций с отрицательной динамикой');
-    expect(result.lowLiquidityNote).toContain(
-      'Движения ниже порога заметности 1% — шум, топ не сформирован.',
-    );
+    expect(result.topGainers).toContain('Сбербанк');
+    expect(result.topGainers).toContain('+0.40%');
+    expect(result.topLosers).toContain('Газпром');
+    expect(result.topLosers).toContain('-0.60%');
+    expect(result.lowLiquidityNote).not.toContain('порог заметности');
   });
 
   it('движение 1,2% попадает в топ роста', () => {

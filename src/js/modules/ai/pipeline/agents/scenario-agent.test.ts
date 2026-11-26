@@ -917,7 +917,7 @@ describe('ScenarioAgent', () => {
           expect(aiScenario!.projectedUnrealizedPnL).toBeCloseTo(-2800, 0);
         });
 
-        it('null unrealizedProfitRub → позиция исключается из расчёта P&L', async () => {
+        it('null unrealizedProfitRub → позиция включается по формуле (currentPrice - balancePrice) * quantity', async () => {
           const agent = new ScenarioAgent();
           const result = await agent.execute(
             createInput([], {
@@ -942,11 +942,12 @@ describe('ScenarioAgent', () => {
           const baseline = data.scenarios.find((s) => s.id === 'S1_hold');
           expect(baseline).toBeDefined();
 
-          // CALCULATED: обе позиции имеют balancePrice > 0 и currentPrice > 0
-          // (unrealizedProfitRub=null не влияет на статус)
+          // B1b-фикс: sumUnrealizedPnL использует (currentPrice - balancePrice) * quantity
+          // для всех позиций с ценами, а не Excel-колонку.
+          // ОБЕ позиции имеют currentPrice=420, balancePrice=1000 → каждая даёт -5800
           expect(baseline!.pnlCalculationStatus).toBe('CALCULATED');
-          // projectedUnrealizedPnL = только WITH_DATA = -5800
-          expect(baseline!.projectedUnrealizedPnL).toBeCloseTo(-5800, 0);
+          // projectedUnrealizedPnL = WITH_DATA(-5800) + NO_DATA(-5800) = -11600
+          expect(baseline!.projectedUnrealizedPnL).toBeCloseTo(-11600, 0);
         });
       });
 

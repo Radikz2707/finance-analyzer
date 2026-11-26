@@ -15,6 +15,7 @@
  */
 
 import type { AssetAnalysis } from '../../../portfolio/portfolio-math/portfolio-math.js';
+export type { AssetAnalysis } from '../../../portfolio/portfolio-math/portfolio-math.js';
 import type { AiAction } from '../../../research/types.js';
 import { AgentBase } from '../agent/agent-base.js';
 import type { AgentConfig } from '../agent/types.js';
@@ -190,7 +191,7 @@ export interface StrategistAgentOutput {
 // 2. Детерминированные помощники
 // ──────────────────────────────────────────────
 
-interface StrategyCandidate {
+export interface StrategyCandidate {
   asset: AssetAnalysis;
   direction: 'BUY' | 'SELL';
   amountRub: number;
@@ -301,12 +302,14 @@ function buildCandidates(assetsAnalysis: AssetAnalysis[]): StrategyCandidate[] {
     }
 
     if (isBuyAllowedByMath(asset)) {
+      // B9: cardAction = реальное действие из PortfolioMath status, а не хардкод
+      const mathAction = asset.status === 'NEW' ? 'NEW' : 'BUY';
       candidates.push({
         asset,
         direction: 'BUY',
         amountRub: asset.deficitRub,
         deviationPp: buyDeviationPp(asset),
-        cardAction: 'BUY',
+        cardAction: mathAction,
       });
     }
   }
@@ -314,7 +317,7 @@ function buildCandidates(assetsAnalysis: AssetAnalysis[]): StrategyCandidate[] {
   return candidates;
 }
 
-function buildStep(
+export function buildStep(
   candidate: StrategyCandidate,
   order: number,
   amountRub: number,
@@ -323,9 +326,10 @@ function buildStep(
   const isBuy = candidate.direction === 'BUY';
   const action = isBuy ? 'Купить' : 'Продать';
   const deviationLabel = isBuy ? 'дефицит доли' : 'профицит доли';
+  // B9: Rationale честно отражает источник решения — PortfolioMath, не AI-карточку
   const rationale = isBuy
-    ? `Покупка соответствует действию карточки ${candidate.cardAction}.`
-    : `Сокращение соответствует действию карточки ${candidate.cardAction}.`;
+    ? `Дефицит доли ${formatPp(candidate.deviationPp)} п.п. (PortfolioMath: ${candidate.cardAction}).`
+    : `Профицит доли ${formatPp(candidate.deviationPp)} п.п. (PortfolioMath: ${candidate.cardAction}).`;
 
   const note = extraNote ? ` ${extraNote}` : '';
 

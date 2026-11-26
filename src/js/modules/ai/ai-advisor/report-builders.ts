@@ -1,5 +1,6 @@
 import { QuikOrder } from '../../data/xlsx-parser/quik-orders-parser.js';
 import { AssetAnalysis } from '../../portfolio/portfolio-math/portfolio-math.js';
+export type { AssetAnalysis } from '../../portfolio/portfolio-math/portfolio-math.js';
 import { PortfolioConfig } from '../../../config/portfolio-config.js';
 import { assessDailyMove } from './daily-move.js';
 
@@ -596,7 +597,7 @@ export function buildAssetsTablesAndBars(
   const rebalancePositions = mergeRebalancePositions(
     assetsAnalysis,
     strategySteps,
-  );
+  ).sort((a, b) => b.amountRub - a.amountRub); // B6: сортировка по дефициту (убывание)
   if (rebalancePositions.length > 0) {
     console.log(
       `[REBALANCE_TOTAL] render=report-builders positions=${rebalancePositions.length} ` +
@@ -607,7 +608,7 @@ export function buildAssetsTablesAndBars(
   if (rebalancePositions.length > 0) {
     priorityBlock =
       "<div class='priority-section'>" +
-      "<h3 class='section-title section-title--blue'>🎯 Приоритет покупок (только дефицит к цели)</h3>" +
+      "<h3 class='section-title section-title--blue'>🎯 Покупки (BUY, сортировка по дефициту)</h3>" +
       "<div class='priority-list'>";
     rebalancePositions.forEach((item, index) => {
       const rank = index + 1;
@@ -794,18 +795,17 @@ export function buildQuotesBlock(quotes: StockQuote[]): QuotesBlockResult {
     .filter((quote) => Number.isFinite(quote.dailyDynamicsPercent))
     .sort((a, b) => b.dailyDynamicsPercent - a.dailyDynamicsPercent);
 
-  // Топ-5 роста — только значимые движения (>= порога заметности из конфига).
-  // Движения меньше 1% — шум, а не сигнал.
-  const risingQuotes = sortedByDynamics.filter(
-    (q) => q.dailyDynamicsPercent >= noticePct,
-  );
-  const topGainersList = risingQuotes.slice(0, 5);
+  // Топ-5 роста — все положительные движения, лимит 5.
+  // Убран фильтр noticePct: даже +0.49% — сигнал, а не шум.
+  const topGainersList = sortedByDynamics
+    .filter((q) => q.dailyDynamicsPercent > 0)
+    .slice(0, 5);
 
-  // Топ-5 падения — только значимые движения.
-  const decliningQuotes = sortedByDynamics.filter(
-    (q) => q.dailyDynamicsPercent <= -noticePct,
-  );
-  const topLosersList = decliningQuotes.slice(-5).reverse();
+  // Топ-5 падения — все отрицательные движения, лимит 5.
+  const topLosersList = sortedByDynamics
+    .filter((q) => q.dailyDynamicsPercent < 0)
+    .slice(-5)
+    .reverse();
 
   // Генерация строк таблицы
   for (const quote of quotes) {

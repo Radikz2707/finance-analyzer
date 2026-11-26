@@ -331,6 +331,8 @@ export class NotificationAgent extends AgentBase {
               withdrawalsHaveDates: data.xirr.withdrawalsHaveDates,
             }
           : undefined,
+        // НКД — из расчётных данных income-calculator
+        totalNkd: analysis.income.totalNkd,
       },
       strategist?.strategies?.[0]?.steps,
     );
@@ -1672,16 +1674,16 @@ export class NotificationAgent extends AgentBase {
       'Этот блок показывает, как изменения в структуре портфеля могут повлиять на ваш результат. ' +
       'Каждый сценарий оценивает конкретное действие — покупку, продажу или удержание активов.\n\n';
 
-    // Сводка
+    // Сводка — B2: чётко разделяем «улучшение структуры» и «изменение P&L»
     md += '**Ключевые показатели:**\n\n';
     md += `- Всего рассмотрено вариантов: ${scenario.summary.scenariosBuilt}\n`;
-    md += `- Лучшее улучшение: +${fmtPct(scenario.summary.bestImprovementPct)}\n`;
-    md += `- Текущее отклонение от цели: ${fmtPct(scenario.summary.baselineDeviationPct)}\n\n`;
+    md += `- Отклонение структуры (суммарное): ${fmtPct(scenario.summary.baselineDeviationPct)}\n`;
+    md += `- Лучшее улучшение структуры: +${fmtPct(scenario.summary.bestImprovementPct)}\n\n`;
 
-    // Таблица сценариев — упрощённая и понятная
+    // Таблица сценариев — B2: добавлена колонка Δ P&L vs baseline
     md +=
-      '| Вариант | Что произойдёт | Влияние на портфель | P&L (unrealized + realized) |\n';
-    md += '|---------|---------------|---------------------|-------------|\n';
+      '| Вариант | Что произойдёт | Структура | Δ P&L | P&L (unrealized + realized) |\n';
+    md += '|---------|---------------|-----------|-------|-------------|\n';
 
     for (const s of scenario.scenarios) {
       const bestMarker =
@@ -1875,31 +1877,34 @@ export class NotificationAgent extends AgentBase {
       'Этот блок показывает, как изменения в структуре портфеля могут повлиять на ваш результат. ' +
       'Каждый сценарий оценивает конкретное действие — покупку, продажу или удержание активов.</div>';
 
-    // Сводка
+    // Сводка — B2: чётко разделяем «улучшение структуры» и «изменение P&L»
     html +=
-      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:15px;">' +
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:12px;">' +
       '<div style="background:#0d1117;border:1px solid #30363d;border-radius:4px;padding:10px;text-align:center;">' +
       '<div style="font-size:11px;color:#8b949e;text-transform:uppercase;">Вариантов рассмотрено</div>' +
       `<div style="font-size:18px;font-weight:bold;color:#58a6ff;margin-top:4px;">${scenario.summary.scenariosBuilt}</div>` +
       '</div>' +
       '<div style="background:#0d1117;border:1px solid #30363d;border-radius:4px;padding:10px;text-align:center;">' +
-      '<div style="font-size:11px;color:#8b949e;text-transform:uppercase;">Текущее отклонение</div>' +
+      '<div style="font-size:11px;color:#8b949e;text-transform:uppercase;">Отклонение структуры</div>' +
       `<div style="font-size:18px;font-weight:bold;color:#ffd166;margin-top:4px;">${fmtPct(scenario.summary.baselineDeviationPct)}</div>` +
+      '<div style="font-size:9px;color:#6e7681;margin-top:2px;">суммарное отклонение долей</div>' +
       '</div>' +
       '<div style="background:#0d1117;border:1px solid #30363d;border-radius:4px;padding:10px;text-align:center;">' +
-      '<div style="font-size:11px;color:#8b949e;text-transform:uppercase;">Лучшее улучшение</div>' +
+      '<div style="font-size:11px;color:#8b949e;text-transform:uppercase;">Улучшение структуры</div>' +
       `<div style="font-size:18px;font-weight:bold;color:#56d364;margin-top:4px;">+${fmtPct(scenario.summary.bestImprovementPct)}</div>` +
+      '<div style="font-size:9px;color:#6e7681;margin-top:2px;">лучший сценарий по отклонению</div>' +
       '</div>' +
       '</div>';
 
-    // Таблица сценариев — упрощённая и понятная
+    // Таблица сценариев — B2: добавлена колонка Δ P&L vs baseline
     html +=
       '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
     html +=
       '<thead><tr style="border-bottom:1px solid #30363d;">' +
       '<th style="text-align:left;padding:8px;color:#8b949e;">Вариант</th>' +
       '<th style="text-align:left;padding:8px;color:#8b949e;">Что произойдёт</th>' +
-      '<th style="text-align:right;padding:8px;color:#8b949e;">Влияние</th>' +
+      '<th style="text-align:right;padding:8px;color:#8b949e;">Структура</th>' +
+      '<th style="text-align:right;padding:8px;color:#8b949e;">Δ P&L vs baseline</th>' +
       '<th style="text-align:right;padding:8px;color:#8b949e;">P&L (unrealized + realized)</th>' +
       '</tr></thead><tbody>';
 
@@ -1932,6 +1937,20 @@ export class NotificationAgent extends AgentBase {
           : '#ff7b72';
       const pnlIcon = !isPnlNotCalculated && totalPnl >= 0 ? '✅' : '⚠️';
 
+      // B2: Δ P&L vs baseline — отдельно от verdict
+      const pnlDelta = s.pnlDeltaVsBaselineRub;
+      const pnlDeltaColor = isPnlNotCalculated
+        ? '#8b949e'
+        : pnlDelta > 0
+          ? '#56d364'
+          : pnlDelta < 0
+            ? '#ff7b72'
+            : '#e3b341';
+      const pnlDeltaPrefix = pnlDelta > 0 ? '+' : '';
+      const pnlDeltaDisplay = isPnlNotCalculated
+        ? 'нет данных'
+        : pnlDeltaPrefix + fmtRub(pnlDelta);
+
       html +=
         '<tr style="border-bottom:1px solid #30363d;">' +
         `<td style="padding:8px;color:#c9d1d9;${rowStyle}"><strong>${s.title}</strong>${
@@ -1941,12 +1960,13 @@ export class NotificationAgent extends AgentBase {
         }</td>` +
         `<td style="padding:8px;color:${isBest ? '#58a6ff' : '#c9d1d9'};${rowStyle}">${verdictIcon}</td>` +
         `<td style="padding:8px;text-align:right;color:#c9d1d9;${rowStyle}">${fmtPct(s.structureDeviationPct)} от цели</td>` +
+        `<td style="padding:8px;text-align:right;color:${pnlDeltaColor};${rowStyle};font-weight:bold;">${pnlDeltaDisplay}</td>` +
         `<td style="padding:8px;text-align:right;color:${pnlColor};${rowStyle}">${pnlIcon} ${pnlDisplay}${isPnlPartial ? ' (частично)' : ''}</td>` +
         '</tr>';
 
-      // Rationale (если есть)
+      // Rationale (если есть) — colspan=5 т.к. 5 колонок
       if (s.rationale) {
-        html += `<tr><td colspan="4" style="padding:4px 8px 8px 20px;color:#8b949e;font-size:12px;${rowStyle}">${s.rationale}</td></tr>`;
+        html += `<tr><td colspan="5" style="padding:4px 8px 8px 20px;color:#8b949e;font-size:12px;${rowStyle}">${s.rationale}</td></tr>`;
       }
     }
 
@@ -2181,7 +2201,8 @@ export class NotificationAgent extends AgentBase {
             strategy.incomeAnchor.bondYieldPercent
               .toFixed(1)
               .replace('.', ',') +
-            '% годовых</div>\n';
+            '% годовых</div>\n' +
+            '<div style="color: #6e7681; font-size: 9px; margin-top: 1px;">YTM флоатеров — проекция при неизменной ставке (FLOATER_ASSUMED_CONSTANT_RATE), не доходность к погашению</div>\n';
         }
         if (strategy.incomeAnchor.dividendYieldPercent !== null) {
           html +=

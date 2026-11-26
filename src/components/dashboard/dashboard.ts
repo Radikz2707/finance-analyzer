@@ -48,6 +48,8 @@ export interface DashboardKpiData {
     reason: string;
     withdrawalsHaveDates?: boolean;
   };
+  /** Суммарный НКД по облигациям из расчётных данных */
+  totalNkd?: number;
 }
 
 /**
@@ -123,6 +125,8 @@ export interface DashboardReportData {
   fundsGridHtml?: string;
   marketValueWarningHtml?: string;
   totalDeposits?: number;
+  /** Суммарный НКД по облигациям из расчётных данных */
+  totalNkd?: number;
 }
 
 export class DashboardReportBuilder {
@@ -162,6 +166,7 @@ export class DashboardReportBuilder {
       fundsGridHtml,
       marketValueWarningHtml = '',
       xirr,
+      totalNkd,
     } = this.data;
 
     // XIRR данные
@@ -370,7 +375,11 @@ export class DashboardReportBuilder {
       totalVal +
       (totalVal === '—' ? '' : ' ₽') +
       '</div>' +
-      "<div class='card-sub'>бумаги по рынку + кэш; базис ребалансировки дополнительно включает НКД 4 220 ₽</div>" +
+      "<div class='card-sub'>бумаги по рынку + кэш; базис ребалансировки дополнительно включает НКД " +
+      (totalNkd != null && totalNkd > 0
+        ? totalNkd.toLocaleString('ru-RU') + ' ₽'
+        : '—') +
+      '</div>' +
       '</div>' +
       "<div class='card'>" +
       "<div class='card-title'>Внесено собственных средств</div>" +
@@ -413,6 +422,9 @@ export class DashboardReportBuilder {
         : xirrRate !== null
           ? xirrReason
           : xirrReason) +
+      (xirrRate !== null
+        ? '<br>NPV = Σ CFᵢ/(1+rate)^(дней/365), бисекция [−99%…+1000%]'
+        : '') +
       '</div>' +
       '</div>' +
       "<div class='card' style='border-color: #a371f7;'>" +
