@@ -864,6 +864,127 @@ export function postProcessAiText(
     );
   }
 
+/** Минимальный абсолютный размер числа P&L для FACT_CHECK B21 (₽).
+ * Числа меньше этого порога — мелкие транзакции, не P&L. */
+const B21_PL_THRESHOLD_RUB = 10_000;
+
+// ─── B21: FACT_CHECK «число ↔ метрика» ───
+// Числа P&L (−68 714, −151 819 и т.п.) должны иметь ярлык:
+// «реализованный убыток», «нереализованный убыток», «чистый итог» и т.п.
+// Без ярлыка — ложное утверждение.
+// Только большие отрицательные числа (≥ B21_PL_THRESHOLD_RUB ₽) — кандидат на P&L.
+// Сверка: если число помечено ярлыком (напр. «чистый итог»), оно должно совпадать
+// со значением в заголовке (напр. «Чистый итог −219 278,54»). Несовпадение → FAIL.
+  const pLText = numericComparisonValidation.text;
+  // Поддерживаем оба минуса: ASCII (-) и Unicode (−, U+2212).
+  // Число может содержать пробелы-разделители тысяч: 68 714.
+  const pLLabelPattern = /([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)\s*₽/g;
+  let pLMatch;
+  const unlabeledNumbers: Array<{ number: string; position: number }> = [];
+  const mismatchedNumbers: Array<{ number: string; label: string; headerValue: string }> = [];
+  const labeledPatterns = [
+    /реализованн/,
+    /нереализованн/,
+    /чисты?й\s*итог/,
+    /прибыл/,
+    /убыток/,
+    /доход/,
+    /P&L/,
+    /PL/,
+    /итогов/,
+    /срез/,
+    /просадк/,
+    /дефицит/,
+    /профицит/,
+    /PnL/i,
+    /profit/i,
+    /loss/i,
+  ];
+
+  // 1. Извлекаем заголовочные значения: «Чистый итог −219 278,54» → {label: «чистый итог», value: 219278.54}
+  // Заголовок может быть без ₽: «Чистый итог −219 278,54» или с ₽: «Чистый итог −219 278,54 ₽»
+  const headerPattern = /([А-Яа-яA-Z\s]{2,30})\s*([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)(?:\s*₽)?/g;
+  const headerValues: Array<{ label: string; value: number; position: number }> = [];
+  let hMatch;
+  while ((hMatch = headerPattern.exec(pLText)) !== null) {
+    const rawLabel = hMatch[1]?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
+    // Unicode минус (U+2212) → ASCII минус для parseFloat
+    const rawNumber = hMatch[2]?.replace(/\u2212/g, '-').replace(/\s/g, '').replace(',', '.') ?? '0';
+    const headerNumValue = Math.abs(Number.parseFloat(rawNumber));
+    console.log(`[B21] HEADER raw: label="${rawLabel}" numberRaw="${rawNumber}" value=${headerNumValue} pos=${hMatch.index}`);
+    if (headerNumValue >= B21_PL_THRESHOLD_RUB) {
+      headerValues.push({ label: rawLabel, value: headerNumValue, position: hMatch.index });
+      console.log(`[B21] HEADER ACCEPTED: label="${rawLabel}" value=${headerNumValue} pos=${hMatch.index}`);
+    }
+  }
+
+  while ((pLMatch = pLLabelPattern.exec(pLText)) !== null) {
+    const rawNumber = pLMatch[1]?.replace(/\s/g, '') ?? '';
+    // Unicode минус (U+2212) → ASCII минус для parseFloat
+    const asciiNumber = rawNumber.replace(/\u2212/g, '-');
+    const numberValue = Math.abs(Number.parseFloat(asciiNumber.replace(',', '.')));
+    console.log(`[B21] match=${pLMatch[0]} rawNumber=${rawNumber} asciiNumber=${asciiNumber} value=${numberValue} text="${pLText}"`);
+    // Только числа ≥ порога — кандидат на P&L
+    if (numberValue < B21_PL_THRESHOLD_RUB) {
+      console.log(`[B21] SKIP: ${numberValue} < ${B21_PL_THRESHOLD_RUB}`);
+      continue;
+    }
+    const contextStart = Math.max(0, pLMatch.index - 40);
+    const contextEnd = Math.min(pLText.length, pLMatch.index + 40);
+    const context = pLText.slice(contextStart, contextEnd);
+    const isLabeled = labeledPatterns.some((p) => p.test(context));
+    console.log(`[B21] context="${context}" isLabeled=${isLabeled}`);
+
+    if (!isLabeled) {
+      unlabeledNumbers.push({ number: pLMatch[1] ?? '', position: pLMatch.index });
+    } else {
+      // 2. Сверяем: если помечено, проверяем совпадение с заголовком
+      // Извлекаем фактический текст ярлыка из контекста
+      const matchedPattern = labeledPatterns.find((p) => p.test(context));
+      if (matchedPattern) {
+        const matchResult = context.match(matchedPattern);
+        const extractedLabel = matchResult?.[0]?.toLowerCase().replace(/\s+/g, ' ').trim() ?? '';
+        // Ищем заголовок с совпадающим ярлыком
+        const headerMatch = headerValues.find(
+          (hv) => extractedLabel && (
+            hv.label.includes(extractedLabel) ||
+            extractedLabel.includes(hv.label)
+          ),
+        );
+        if (headerMatch) {
+          // Допуск на округление ±1%
+          const tolerance = Math.max(1, headerMatch.value * 0.01);
+          if (Math.abs(numberValue - headerMatch.value) > tolerance) {
+            mismatchedNumbers.push({
+              number: pLMatch[1] ?? '',
+              label: headerMatch.label,
+              headerValue: String(headerMatch.value),
+            });
+            console.log(`[B21] MISMATCH: ${pLMatch[1] ?? ''} labeled as "${headerMatch.label}" but header has ${headerMatch.value}`);
+          }
+        }
+      }
+    }
+  }
+
+  if (unlabeledNumbers.length > 0) {
+    for (const item of unlabeledNumbers) {
+      warnings.push(
+        `[FACT_CHECK] B21: число ${item.number} ₽ без ярлыка метрики ` +
+          `(ожидаются: «реализованный убыток», «нереализованный», «чистый итог» и т.п.)`,
+      );
+    }
+  }
+
+  if (mismatchedNumbers.length > 0) {
+    for (const item of mismatchedNumbers) {
+      warnings.push(
+        `[FACT_CHECK] B21: число ${item.number} ₽ помечено как «${item.label}», ` +
+          `но заголовок содержит ${item.headerValue} ₽ — ярлык не к тому числу`,
+      );
+    }
+  }
+
   return {
     cleanedText: hallucinationRemoval.cleanedText,
     directionValidation,
