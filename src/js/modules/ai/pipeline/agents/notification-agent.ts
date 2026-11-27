@@ -241,7 +241,7 @@ export class NotificationAgent extends AgentBase {
 
   // ── Helpers ──
 
-  private buildHtmlReport(
+  protected buildHtmlReport(
     orders: QuikOrder[],
     assetsAnalysis: AssetAnalysis[],
     quotes: Record<string, DataAgentOutput['quotes'][string]>,
@@ -289,7 +289,7 @@ export class NotificationAgent extends AgentBase {
         '⚠️ Рыночная стоимость портфеля недоступна (нет котировок) — C9 и C11 не рассчитаны. ' +
         'Балансовая стоимость как замена не используется.</div>'
       : '';
-    const aiBoxHtml = this.buildAiBoxHtml(analysis, ai, strategist);
+    const aiBoxHtml = this.buildAiBoxHtml(analysis, ai, strategist, quotes);
 
     const reportBuilder = DashboardReportBuilder.fromOrdersAndAssets(
       orders,
@@ -787,10 +787,32 @@ export class NotificationAgent extends AgentBase {
     ai: AiAgentOutput,
     assetsAnalysis: AssetAnalysis[] = [],
     strategist?: StrategistAgentOutput,
+    quotes?: Record<string, DataAgentOutput['quotes'][string]>,
   ): string {
     const recs = ai.structuredRecommendations;
-    if (!recs || recs.size === 0) {
-      return '';
+    // Fallback: если структурированные рекомендации пусты,
+    // пробуем ai.recommendations (массив) — для тестов и старых путей.
+    const recsMap: Map<string, any> = recs && recs.size > 0
+      ? recs
+      : new Map((ai as any).recommendations?.map((r: any) => [r.ticker, r]));
+
+    // B24/B25: когда рекомендаций нет, но есть quotes с расширенными данными —
+    // рендерим секцию «Данные Excel» напрямую из quotes.
+    const hasExtendedQuotes = quotes && Object.values(quotes).some(
+      (q) =>
+        q.minPrice != null ||
+        q.maxPrice != null ||
+        q.ratingTotal != null ||
+        q.ratingDynamic != null ||
+        q.ratingVolume != null ||
+        q.rangePosition != null ||
+        q.entrySignal != null,
+    );
+
+    if (!recsMap || recsMap.size === 0) {
+      if (!hasExtendedQuotes) return '';
+      // Fallback: рендерим «Данные Excel» из quotes без обёртки рекомендаций
+      return this.buildExtendedQuotesHtml(quotes);
     }
 
     const stats = this.feedbackStats;
@@ -816,7 +838,7 @@ export class NotificationAgent extends AgentBase {
     html +=
       '<div class="recommendations-list" style="display: flex; flex-direction: column; gap: 16px;">\n';
 
-    for (const [ticker, rec] of recs) {
+    for (const [ticker, rec] of recsMap) {
       // Действие карточки — единый источник: стратег → PortfolioMath → AI.
       // Раньше карточка брала действие напрямую из AI, из-за чего карточка
       // и стратегия говорили на разных языках в одном документе.
@@ -1245,21 +1267,44 @@ export class NotificationAgent extends AgentBase {
       }
 
       // ─── Расширенные данные из Excel ───
-      const minPrice = (rec as { minPrice?: number | null }).minPrice;
-      const maxPrice = (rec as { maxPrice?: number | null }).maxPrice;
-      const ratingTotal = (rec as { ratingTotal?: number | null }).ratingTotal;
-      const rangePosition = (rec as { rangePosition?: number | null })
-        .rangePosition;
-      const entrySignal = (rec as { entrySignal?: string | null }).entrySignal;
-      const ratingDynamic = (rec as { ratingDynamic?: number | null })
-        .ratingDynamic;
-      const ratingVolume = (rec as { ratingVolume?: number | null })
-        .ratingVolume;
+      // Приоритет: rec.extendedData → rec → quotes[ticker]
+      const quoteData = quotes?.[ticker.toUpperCase()];
+      const minPrice =
+        (rec as { minPrice?: number | null }).minPrice
+        ?? quoteData?.minPrice
+        ?? null;
+      const maxPrice =
+        (rec as { maxPrice?: number | null }).maxPrice
+        ?? quoteData?.maxPrice
+        ?? null;
+      const ratingTotal =
+        (rec as { ratingTotal?: number | null }).ratingTotal
+        ?? quoteData?.ratingTotal
+        ?? null;
+      const rangePosition =
+        (rec as { rangePosition?: number | null }).rangePosition
+        ?? quoteData?.rangePosition
+        ?? null;
+      const entrySignal =
+        (rec as { entrySignal?: string | null }).entrySignal
+        ?? quoteData?.entrySignal
+        ?? null;
+      const ratingDynamic =
+        (rec as { ratingDynamic?: number | null }).ratingDynamic
+        ?? quoteData?.ratingDynamic
+        ?? null;
+      const ratingVolume =
+        (rec as { ratingVolume?: number | null }).ratingVolume
+        ?? quoteData?.ratingVolume
+        ?? null;
 
       if (
         minPrice != null ||
         maxPrice != null ||
         ratingTotal != null ||
+        ratingDynamic != null ||
+        ratingVolume != null ||
+        rangePosition != null ||
         entrySignal != null
       ) {
         html +=
@@ -1269,23 +1314,50 @@ export class NotificationAgent extends AgentBase {
         html +=
           '<div style="color: #c9d1d9; font-size: 13px; line-height: 1.65;">';
 
+        // B25: знаменатель рейтингов — динамический из Excel, fallback 100
+        const RATING_DENOMINATOR_FALLBACK = 100;
+        let ratingDenominator = RATING_DENOMINATOR_FALLBACK;
+        if (quotes) {
+          const firstQuote = Object.values(quotes)[0];
+          if (firstQuote?.totalIssuersCount != null && firstQuote.totalIssuersCount > 0) {
+            ratingDenominator = firstQuote.totalIssuersCount;
+          }
+        }
+        const ratingDenomStr = String(ratingDenominator);
+
+        // B24: позиция в диапазоне — детерминированный рендер
+        const minEqMax =
+          minPrice != null && maxPrice != null && minPrice === maxPrice;
+        const rangePositionHtml = (() => {
+          if (rangePosition == null || rangePosition <= 0) {
+            if (minPrice != null && maxPrice != null && minEqMax) {
+              return 'н/д (нет колебаний цены)';
+            }
+            if (rangePosition == null || rangePosition === 0) {
+              return '<1% (у минимума)';
+            }
+            return null;
+          }
+          return `${rangePosition.toFixed(0)}%`;
+        })();
+
         const parts: string[] = [];
         if (minPrice != null && maxPrice != null) {
           parts.push(
             `Диапазон: ${minPrice.toFixed(2)}–${maxPrice.toFixed(2)} ₽`,
           );
         }
-        if (rangePosition != null && rangePosition > 0) {
-          parts.push(`Позиция в диапазоне: ${rangePosition.toFixed(0)}%`);
+        if (rangePositionHtml) {
+          parts.push(`Позиция в диапазоне: ${rangePositionHtml}`);
         }
         if (ratingTotal != null && ratingTotal > 0) {
-          parts.push(`Общий рейтинг: ${ratingTotal}/100`);
+          parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}`);
         }
         if (ratingDynamic != null && ratingDynamic > 0) {
-          parts.push(`Рейтинг динамики: ${ratingDynamic}/100`);
+          parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}`);
         }
         if (ratingVolume != null && ratingVolume > 0) {
-          parts.push(`Рейтинг объёма: ${ratingVolume}/100`);
+          parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}`);
         }
         if (entrySignal) {
           const signalColor = entrySignal.toLowerCase().includes('выгодн')
@@ -1411,10 +1483,127 @@ export class NotificationAgent extends AgentBase {
     return html;
   }
 
+  /**
+   * B24/B25: рендер «Данные Excel» напрямую из quotes
+   * (когда структурированные рекомендации отсутствуют).
+   */
+  private buildExtendedQuotesHtml(
+    quotes: Record<string, DataAgentOutput['quotes'][string]>,
+  ): string {
+    const entries = Object.entries(quotes).filter(([, q]) =>
+      q.minPrice != null ||
+      q.maxPrice != null ||
+      q.ratingTotal != null ||
+      q.ratingDynamic != null ||
+      q.ratingVolume != null ||
+      q.rangePosition != null ||
+      q.entrySignal != null,
+    );
+    if (entries.length === 0) return '';
+
+    // B25: знаменатель рейтингов
+    const RATING_DENOMINATOR_FALLBACK = 100;
+    let ratingDenominator = RATING_DENOMINATOR_FALLBACK;
+    const firstQuote = Object.values(quotes)[0];
+    if (firstQuote?.totalIssuersCount != null && firstQuote.totalIssuersCount > 0) {
+      ratingDenominator = firstQuote.totalIssuersCount;
+    }
+    const ratingDenomStr = String(ratingDenominator);
+
+    let html =
+      '<div class="recommendations-section" style="margin-top: 20px; padding: 15px; background: rgba(86, 211, 100, 0.05); border: 1px solid rgba(86, 211, 100, 0.3); border-radius: 8px;">\n';
+    html +=
+      '<h3 style="margin: 0 0 15px 0; color: #56d364; font-size: 16px;">📊 Рекомендации ИИ-советника</h3>\n';
+
+    for (const [ticker, q] of entries) {
+      const minPrice = q.minPrice ?? null;
+      const maxPrice = q.maxPrice ?? null;
+      const ratingTotal = q.ratingTotal ?? null;
+      const rangePosition = q.rangePosition ?? null;
+      const entrySignal = q.entrySignal ?? null;
+      const ratingDynamic = q.ratingDynamic ?? null;
+      const ratingVolume = q.ratingVolume ?? null;
+
+      // B24: позиция в диапазоне — детерминированный рендер
+      const minEqMax =
+        minPrice != null && maxPrice != null && minPrice === maxPrice;
+      const rangePositionHtml = (() => {
+        if (rangePosition == null || rangePosition <= 0) {
+          if (minPrice != null && maxPrice != null && minEqMax) {
+            return 'н/д (нет колебаний цены)';
+          }
+          if (rangePosition == null || rangePosition === 0) {
+            return '<1% (у минимума)';
+          }
+          return null;
+        }
+        return `${rangePosition.toFixed(0)}%`;
+      })();
+
+      const parts: string[] = [];
+      if (minPrice != null && maxPrice != null) {
+        parts.push(
+          `Диапазон: ${minPrice.toFixed(2)}–${maxPrice.toFixed(2)} ₽`,
+        );
+      }
+      if (rangePositionHtml) {
+        parts.push(`Позиция в диапазоне: ${rangePositionHtml}`);
+      }
+      if (ratingTotal != null && ratingTotal > 0) {
+        parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}`);
+      }
+      if (ratingDynamic != null && ratingDynamic > 0) {
+        parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}`);
+      }
+      if (ratingVolume != null && ratingVolume > 0) {
+        parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}`);
+      }
+      if (entrySignal) {
+        const signalColor = entrySignal.toLowerCase().includes('выгодн')
+          ? '#56d364'
+          : entrySignal.toLowerCase().includes('нейтрал')
+            ? '#ffd166'
+            : '#c9d1d9';
+        parts.push(
+          `<span style="color: ${signalColor}; font-weight: 600;">Сигнал входа: ${entrySignal}</span>`,
+        );
+      }
+
+      if (parts.length === 0) continue;
+
+      html +=
+        '<div class="recommendation-item" style="padding: 20px 24px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; border-left: 4px solid #58a6ff; box-shadow: 0 2px 8px rgba(0,0,0,0.2);">\n';
+      html +=
+        '<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.06);">\n';
+      html += '<div style="flex: 1;">\n';
+      html +=
+        '<div style="font-weight: 700; color: #e6edf3; font-size: 16px; line-height: 1.3;">' +
+        ticker +
+        '</div>\n';
+      html += '</div>\n';
+      html += '</div>\n';
+
+      html +=
+        '<div style="margin-bottom: 14px; padding: 12px 14px; background: rgba(139,148,158,0.04); border: 1px solid rgba(139,148,158,0.12); border-radius: 7px;">\n';
+      html +=
+        '<div style="color: #58a6ff; font-weight: 600; font-size: 12px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px;">📋 Данные Excel</div>\n';
+      html +=
+        '<div style="color: #c9d1d9; font-size: 13px; line-height: 1.65;">' +
+        parts.join(' · ') +
+        '</div>\n';
+      html += '</div>\n';
+      html += '</div>\n';
+    }
+
+    html += '</div>\n';
+    return html;
+  }
+
   private buildAiBoxHtml(
     analysis: AnalysisAgentOutput,
     ai: AiAgentOutput,
     strategist?: StrategistAgentOutput,
+    quotes?: Record<string, DataAgentOutput['quotes'][string]>,
   ): string {
     const generatedAt = new Date().toLocaleString('ru-RU', {
       day: '2-digit',
@@ -1496,6 +1685,7 @@ export class NotificationAgent extends AgentBase {
       ai,
       analysis.portfolioAnalysis.assetsAnalysis,
       strategist,
+      quotes,
     );
 
     // AI-текст (raw structured JSON никогда не должен попадать в дашборд —

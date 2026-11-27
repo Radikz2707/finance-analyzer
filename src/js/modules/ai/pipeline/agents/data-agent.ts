@@ -169,6 +169,12 @@ export interface AssetQuote {
   /** Сигнал входа из Excel (из Excel) */
   entrySignal?: string | null;
   /**
+   * B25: Число эмитентов в Excel-таблице акций.
+   * Используется как знаменатель для рейтингов: «рейтинг N из {count}».
+   * Fallback = 100 когда поле отсутствует.
+   */
+  totalIssuersCount?: number | null;
+  /**
    * Источник котировки: MOEX ISS (основной), EXCEL (фолбэк),
    * PYTHON_ISS (резерв для облигаций).
    */
@@ -439,6 +445,7 @@ export class DataAgent extends AgentBase {
             ratingTotal: value.ratingTotal ?? null,
             rangePosition: value.rangePosition ?? null,
             entrySignal: value.entrySignal ?? null,
+            totalIssuersCount: value.totalIssuersCount ?? null,
             source: 'EXCEL',
             asOf: null,
           },

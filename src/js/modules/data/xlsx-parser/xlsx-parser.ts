@@ -1731,43 +1731,47 @@ export class XlsxParserModule {
    *   Q: % измен.закр.
    * Возвращает мапу: тикер -> { currentPrice, dailyDynamicsPercent }
    */
-   public async parseQuotesSheet(): Promise<
-     Record<
-       string,
-       {
-         currentPrice: number;
-         dailyDynamicsPercent: number;
-         shortName: string;
-         volumeTodayRub?: number | null;
-         minPrice?: number | null;
-         maxPrice?: number | null;
-         ratingDynamic?: number | null;
-         ratingVolume?: number | null;
-         ratingTotal?: number | null;
-         rangePosition?: number | null;
-         entrySignal?: string | null;
-         inPortfolio?: boolean;
-       }
-     >
-   > {
+    public async parseQuotesSheet(): Promise<
+      Record<
+        string,
+        {
+          currentPrice: number;
+          dailyDynamicsPercent: number;
+          shortName: string;
+          volumeTodayRub?: number | null;
+          minPrice?: number | null;
+          maxPrice?: number | null;
+          ratingDynamic?: number | null;
+          ratingVolume?: number | null;
+          ratingTotal?: number | null;
+          rangePosition?: number | null;
+          entrySignal?: string | null;
+          inPortfolio?: boolean;
+          /** B25: число строк (эмитентов) в таблице акций */
+          totalIssuersCount?: number;
+        }
+      >
+    > {
      await this.loadWorkbook();
-     const quotesMap: Record<
-       string,
-       {
-         currentPrice: number;
-         dailyDynamicsPercent: number;
-         shortName: string;
-         volumeTodayRub?: number | null;
-         minPrice?: number | null;
-         maxPrice?: number | null;
-         ratingDynamic?: number | null;
-         ratingVolume?: number | null;
-         ratingTotal?: number | null;
-         rangePosition?: number | null;
-         entrySignal?: string | null;
-         inPortfolio?: boolean;
-       }
-     > = {};
+      const quotesMap: Record<
+        string,
+        {
+          currentPrice: number;
+          dailyDynamicsPercent: number;
+          shortName: string;
+          volumeTodayRub?: number | null;
+          minPrice?: number | null;
+          maxPrice?: number | null;
+          ratingDynamic?: number | null;
+          ratingVolume?: number | null;
+          ratingTotal?: number | null;
+          rangePosition?: number | null;
+          entrySignal?: string | null;
+          inPortfolio?: boolean;
+          /** B25: число строк (эмитентов) в таблице акций */
+          totalIssuersCount?: number;
+        }
+      > = {};
     const nameToTicker: Record<string, string> = {};
 
     const sheetName = this.workbook?.SheetNames.find(
@@ -1893,6 +1897,13 @@ export class XlsxParserModule {
       if (cleanName) {
         nameToTicker[cleanName.toUpperCase()] = ticker;
       }
+    }
+
+    // B25: число эмитентов = число строк с тикером в таблице акций
+    const totalIssuersCount = Object.keys(quotesMap).length;
+    for (const ticker of Object.keys(quotesMap)) {
+      const entry = quotesMap[ticker];
+      if (entry) entry.totalIssuersCount = totalIssuersCount;
     }
 
     // Сохраняем nameToTicker для fuzzy-поиска
