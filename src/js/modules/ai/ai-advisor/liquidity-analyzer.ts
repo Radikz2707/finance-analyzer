@@ -38,6 +38,8 @@ export interface AssetLiquidity {
   warning?: string;
   /** Рекомендация по управлению позицией */
   advice?: string;
+  /** Источник оборота: 'EXCEL' | 'MOEX' | 'SMART_LAB' | 'UNKNOWN' */
+  turnoverSource?: string;
 }
 
 /** Структурированный результат анализа ликвидности портфеля */
@@ -112,14 +114,21 @@ export const DEFAULT_THRESHOLDS: LiquidityThresholds = {
 /**
  * Пороги ликвидности для облигаций — ниже чем для акций,
  * т.к. обороты облигаций на MOEX обычно меньше.
+ *
+ * ratio-пороги отключены (Infinity): для облигаций marketValue
+ * (qty × price в процентах номинала) — десятки тысяч рублей,
+ * а dailyTurnover — миллионы. ratio = turnover/marketValue
+ * всегда >> 0.05, поэтому ratio-порог даёт HIGH для всех
+ * облигаций независимо от turnover. Используем только
+ * turnover-пороги.
  */
 export const BOND_THRESHOLDS: LiquidityThresholds = {
   highTurnoverMin: 5e7, // 50 млн ₽/день
   mediumTurnoverMin: 5e6, // 5 млн ₽/день
   lowTurnoverMin: 5e5, // 500 тыс ₽/день
-  highRatioMin: 0.05, // 5%
-  mediumRatioMin: 0.01, // 1%
-  lowRatioMin: 0.001, // 0.1%
+  highRatioMin: Infinity, // отключено: ratio >> 0.05 для всех облигаций
+  mediumRatioMin: Infinity,
+  lowRatioMin: Infinity,
 };
 
 // ──────────────────────────────────────────────
@@ -274,8 +283,8 @@ export class LiquidityAnalyzer {
   }): AssetLiquidity {
     const { ticker, name, marketValue, dailyTurnover } = asset;
 
-    // Нет данных по обороту
-    if (dailyTurnover === null || dailyTurnover <= 0) {
+    // Нет данных по обороту (null из Excel = пустая ячейка → fallback)
+    if (dailyTurnover === null) {
       return {
         ticker,
         name,
@@ -284,8 +293,22 @@ export class LiquidityAnalyzer {
         liquidityLevel: 'UNKNOWN',
         turnoverToValueRatio: 0,
         liquidationDays: null,
-        // Предупреждение только на уровне портфеля, не для каждого актива
         advice: 'Проверьте наличие данных по обороту в Excel.',
+      };
+    }
+
+    // Оборот = 0: «нет торгов» → CRITICAL
+    if (dailyTurnover === 0) {
+      return {
+        ticker,
+        name,
+        marketValue,
+        dailyTurnover: 0,
+        liquidityLevel: 'CRITICAL',
+        turnoverToValueRatio: 0,
+        liquidationDays: null,
+        warning: `Критическая ликвидность: ${name} — оборот 0 ₽/день (нет торгов).`,
+        advice: 'Не наращивать позицию. При необходимости выхода — продавать частями.',
       };
     }
 
@@ -306,14 +329,14 @@ export class LiquidityAnalyzer {
     if (liquidityLevel === 'CRITICAL') {
       warning =
         `Критическая ликвидность: ${name} оборот ${this.formatRub(dailyTurnover)}/день. ` +
-        `Позиция ${this.formatRub(marketValue)} — оборот составляет ${ratio.toFixed(2)}% от стоимости. ` +
+        `Позиция ${this.formatRub(marketValue)} — оборот составляет ${(ratio * 100).toFixed(1)}% от стоимости. ` +
         'Возможен выход только с дисконтом 5-15%.';
       advice =
         'Не наращивать позицию. При необходимости выхода — продавать частями.';
     } else if (liquidityLevel === 'LOW') {
       warning =
         `Низкая ликвидность: ${name} оборот ${this.formatRub(dailyTurnover)}/день. ` +
-        `Позиция ${this.formatRub(marketValue)} — оборот ${ratio.toFixed(2)}% от стоимости.`;
+        `Позиция ${this.formatRub(marketValue)} — оборот ${(ratio * 100).toFixed(1)}% от стоимости.`;
       advice = 'Ограничить наращивание позиции. Продавать частями.';
     } else if (liquidityLevel === 'MEDIUM') {
       advice =

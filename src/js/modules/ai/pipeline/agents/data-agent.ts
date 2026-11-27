@@ -35,6 +35,7 @@ import {
   BOND_THRESHOLDS,
 } from '../../../ai/ai-advisor/liquidity-analyzer.js';
 import type { LiquidityAnalysis } from '../../../ai/ai-advisor/liquidity-analyzer.js';
+import { isBondAsset as isBondAssetUtil } from '../../../ai/ai-advisor/asset-classifier.js';
 import { positionsRepo, newsRepo } from '../../../db/db-manager/db-manager.js';
 import { getLogger } from '../../../shared/logger/index.js';
 import { MoexQuoteProvider } from '../../../shared/python-engine/moex-quote-provider.js';
@@ -673,41 +674,76 @@ export class DataAgent extends AgentBase {
       }
 
       // Собираем финальный массив с оборотом из всех источников
-      const liquidityAssets = excelAssets.map((a) => {
+      const liquidityAssets: Array<{
+        ticker: string;
+        name: string;
+        marketValue: number;
+        dailyTurnover: number | null;
+        turnoverSource: string;
+      }> = excelAssets.map((a) => {
         const ticker = a.ticker.toUpperCase();
         // Приоритет: Excel → MOEX EQOB → Smart-Lab
+        // Excel=0 для облигаций = «не отслеживается» → фолбэк на MOEX/Smart-Lab.
+        // 0 только если все три источника согласованно пусты → CRITICAL.
+        const excelTurnover = a.dailyTurnover;
+        const moexTurnover = moexTurnovers[ticker];
+        const smartlabTurnover = smartlabTurnovers[ticker];
+        // Фолбэк: если Excel пуст/0 → MOEX → Smart-Lab → null
         const dailyTurnover =
-          a.dailyTurnover ??
-          moexTurnovers[ticker] ??
-          smartlabTurnovers[ticker] ??
-          null;
+          (excelTurnover != null && excelTurnover > 0)
+            ? excelTurnover
+            : (moexTurnover != null && moexTurnover > 0)
+              ? moexTurnover
+              : (smartlabTurnover != null && smartlabTurnover > 0)
+                ? smartlabTurnover
+                : null;
+        // Провенанс источника
+        let turnoverSource: string;
+        if (excelTurnover != null && excelTurnover > 0) {
+          turnoverSource = 'EXCEL';
+        } else if (moexTurnover != null && moexTurnover > 0) {
+          turnoverSource = 'MOEX';
+        } else if (smartlabTurnover != null && smartlabTurnover > 0) {
+          turnoverSource = 'SMART_LAB';
+        } else {
+          turnoverSource = 'UNKNOWN';
+        }
         return {
           ticker: a.ticker,
           name: a.name,
           marketValue: a.marketValue,
           dailyTurnover,
+          turnoverSource,
         };
       });
 
       if (liquidityAssets.length > 0) {
+        // B4: логирование фактических assetType из Excel для диагностики
+        const assetTypeLog = aggregated
+          .filter((a) => a.totalLiquidationValue > 0)
+          .map((a) => `${a.ticker} assetType="${a.assetType}" type=${typeof a.assetType}`)
+          .join(' | ');
+        console.log(`[LIQUIDITY_B4] assetType из Excel: ${assetTypeLog}`);
+
         // B4: Разделяем акции и облигации — разные пороги ликвидности
+        // isBondAsset: единая утилита asset-classifier.ts (4 эвристики + fallback)
         const isBondAsset = (ticker: string): boolean => {
           const t = ticker.toUpperCase();
-          return (
-            t.startsWith('RU') &&
-            t.length === 12 &&
-            aggregated.some(
-              (a) =>
-                a.ticker.toUpperCase() === t &&
-                (a.assetType === 'О' || a.assetType === 'Облигация'),
-            )
-          );
+          return aggregated.some((a) => {
+            if (a.ticker.toUpperCase() !== t) return false;
+            return isBondAssetUtil(a);
+          });
         };
 
         const stockAssets = liquidityAssets.filter(
           (a) => !isBondAsset(a.ticker),
         );
         const bondAssets = liquidityAssets.filter((a) => isBondAsset(a.ticker));
+
+        // Map ticker → turnoverSource for merging back
+        const tickerSource = new Map(
+          liquidityAssets.map((a) => [a.ticker.toUpperCase(), a.turnoverSource]),
+        );
 
         const stockAnalysis =
           stockAssets.length > 0
@@ -717,6 +753,18 @@ export class DataAgent extends AgentBase {
           bondAssets.length > 0
             ? new LiquidityAnalyzer(BOND_THRESHOLDS).analyze(bondAssets)
             : null;
+
+        // Merge turnoverSource back into analysis results
+        const mergeSource = (
+          assets: Array<{ ticker: string; turnoverSource?: string }>,
+        ) => {
+          for (const asset of assets) {
+            const src = tickerSource.get(asset.ticker.toUpperCase());
+            if (src) asset.turnoverSource = src;
+          }
+        };
+        mergeSource(stockAnalysis?.assets ?? []);
+        mergeSource(bondAnalysis?.assets ?? []);
 
         const mergedAnalysis: LiquidityAnalysis = {
           assets: [
