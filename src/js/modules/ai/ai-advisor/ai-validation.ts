@@ -68,7 +68,7 @@ export interface NumericComparisonCorrection {
   /** Заявленное отношение: «ниже»/«выше»/«меньше»/«больше». */
   claimed: string;
   /** Фактическое отношение по числам. */
-  actual: 'ниже' | 'выше' | 'равно';
+  actual: 'ниже' | 'выше' | 'равно' | 'skip-ta' | 'skip-period';
   /** Исходный фрагмент. */
   raw: string;
 }
@@ -726,14 +726,20 @@ export function validateNumericComparisons(
   const TA_INDICATOR_PATTERN =
     /(?:SMA|EMA|WMA|RSI|MACD|BB|ADX|STOCH|CCI|OBV|VWAP|BOLL|ADX|ATR|MFI)[A-Z0-9]*/i;
 
+  // B27: Авто-коррекция пороговых сравнений отключена.
+  // Regex pairPattern систематически ошибается:
+  //   «557.9 ниже SMA50» → выхватывает «50» из «SMA50» как второе число,
+  //   затем «557.9 ниже 50 → выше» — ложь с печатью валидатора.
+  // Фикс-решение: не корректировать текст, только логировать [FACT_CHECK].
+  // Полная коррекция требует структурных значений из данных (не regex).
   const corrected = text.replace(
     pairPattern,
     (
       raw,
       leftRaw: string,
-      unit: string,
+      _unit: string,
       claim: string,
-      sep: string,
+      _sep: string,
       rightRaw: string,
     ) => {
       const left = Number.parseFloat(leftRaw.replace(',', '.'));
@@ -775,13 +781,27 @@ export function validateNumericComparisons(
 
       if (actual === claimed) return raw;
 
-      const replacement = `${leftRaw}${unit}${actual}${sep}${rightRaw}`;
+      // B27: Проверяем, является ли «sep» (текст между relation и right)
+      // TA-индикатором: «2,61 ниже SMA 2,59» → SMA — не часть сравнения.
+      if (TA_INDICATOR_PATTERN.test(_sep)) {
+        // LLM-сравнение с TA-индикатором — не авто-корректируем,
+        // но фиксируем в corrections как пропуск.
+        corrections.push({ left, right, claimed: claim, actual: 'skip-ta', raw });
+        console.warn(
+          `[FACT_CHECK] pair=${leftRaw}/${rightRaw} claim=${claim} ` +
+            `actual=skip-TA status=SKIPPED (B27: ${_sep.trim()} is TA indicator)`,
+        );
+        return raw;
+      }
+
+      // B27: Авто-коррекция отключена — только логирование
       corrections.push({ left, right, claimed: claim, actual, raw });
       console.warn(
         `[FACT_CHECK] pair=${leftRaw}/${rightRaw} claim=${claim} ` +
-          `actual=${actual} status=CORRECTED`,
+          `actual=${actual} status=UNCORRECTED (B27: regex ambiguity)`,
       );
-      return replacement;
+      // Возвращаем оригинальный текст без изменений
+      return raw;
     },
   );
 
