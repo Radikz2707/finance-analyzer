@@ -1314,19 +1314,18 @@ export class NotificationAgent extends AgentBase {
         html +=
           '<div style="color: #c9d1d9; font-size: 13px; line-height: 1.65;">';
 
-        // B25: рейтинги — скоры 0-100 (не места). Знаменатель = 100.
-        // Метка базы: число эмитентов, среди которых вычислен скор.
-        // Когда база недоступна — рейтинг «н/д», не «/100».
-        const RATING_SCALE = 100;
-        let ratingBaseLabel = '';
+        // B25: рейтинги — ранги (места) среди эмитентов таблицы.
+        // Формат: «N из {count}», где N = место, count = число эмитентов.
+        // Когда база недоступна — рейтинг «н/д».
+        let ratingBaseCount: number | null = null;
         if (quotes) {
           const firstQuote = Object.values(quotes)[0];
-          const baseCount = firstQuote?.totalIssuersCount;
-          if (baseCount != null && baseCount > 0) {
-            ratingBaseLabel = ` · база: ${baseCount} эмитентов`;
-          }
+          ratingBaseCount = firstQuote?.totalIssuersCount ?? null;
         }
-        const ratingDenomStr = String(RATING_SCALE);
+        const ratingBaseStr =
+          ratingBaseCount != null && ratingBaseCount > 0
+            ? ` из ${ratingBaseCount}`
+            : '';
 
         // B24: позиция в диапазоне — детерминированный рендер
         const minEqMax =
@@ -1368,17 +1367,16 @@ export class NotificationAgent extends AgentBase {
         if (rangePositionHtml) {
           parts.push(`Позиция в диапазоне: ${rangePositionHtml}${consistencyWarning}`);
         }
-        // B25: рейтинги показываем ТОЛЬКО когда известна база (число эмитентов)
-        // Иначе — «н/д». Шкала скорa = 100, не число эмитентов.
-        if (ratingBaseLabel) {
+        // B25: рейтинги — ранги, показываем ТОЛЬКО когда известна база
+        if (ratingBaseCount != null && ratingBaseCount > 0) {
           if (ratingTotal != null && ratingTotal > 0) {
-            parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}${ratingBaseLabel}`);
+            parts.push(`Общий рейтинг: ${ratingTotal}${ratingBaseStr}`);
           }
           if (ratingDynamic != null && ratingDynamic > 0) {
-            parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}${ratingBaseLabel}`);
+            parts.push(`Рейтинг динамики: ${ratingDynamic}${ratingBaseStr}`);
           }
           if (ratingVolume != null && ratingVolume > 0) {
-            parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}${ratingBaseLabel}`);
+            parts.push(`Рейтинг объёма: ${ratingVolume}${ratingBaseStr}`);
           }
         } else {
           parts.push('Рейтинг: н/д (база недоступна)');
@@ -1525,14 +1523,16 @@ export class NotificationAgent extends AgentBase {
     );
     if (entries.length === 0) return '';
 
-    // B25: рейтинги — скоры 0-100, база = число эмитентов
-    const RATING_SCALE = 100;
-    let ratingBaseLabel = '';
+    // B25: рейтинги — ранги, база = число эмитентов
+    let ratingBaseCount: number | null = null;
     const firstQuote = Object.values(quotes)[0];
     if (firstQuote?.totalIssuersCount != null && firstQuote.totalIssuersCount > 0) {
-      ratingBaseLabel = ` · база: ${firstQuote.totalIssuersCount} эмитентов`;
+      ratingBaseCount = firstQuote.totalIssuersCount;
     }
-    const ratingDenomStr = String(RATING_SCALE);
+    const ratingBaseStr =
+      ratingBaseCount != null && ratingBaseCount > 0
+        ? ` из ${ratingBaseCount}`
+        : '';
 
     let html =
       '<div class="recommendations-section" style="margin-top: 20px; padding: 15px; background: rgba(86, 211, 100, 0.05); border: 1px solid rgba(86, 211, 100, 0.3); border-radius: 8px;">\n';
@@ -1586,16 +1586,16 @@ export class NotificationAgent extends AgentBase {
       if (rangePositionHtml) {
         parts.push(`Позиция в диапазоне: ${rangePositionHtml}${consistencyWarning}`);
       }
-      // B25: рейтинги показываем ТОЛЬКО когда известна база
-      if (ratingBaseLabel) {
+      // B25: рейтинги — ранги, показываем ТОЛЬКО когда известна база
+      if (ratingBaseCount != null && ratingBaseCount > 0) {
         if (ratingTotal != null && ratingTotal > 0) {
-          parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}${ratingBaseLabel}`);
+          parts.push(`Общий рейтинг: ${ratingTotal}${ratingBaseStr}`);
         }
         if (ratingDynamic != null && ratingDynamic > 0) {
-          parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}${ratingBaseLabel}`);
+          parts.push(`Рейтинг динамики: ${ratingDynamic}${ratingBaseStr}`);
         }
         if (ratingVolume != null && ratingVolume > 0) {
-          parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}${ratingBaseLabel}`);
+          parts.push(`Рейтинг объёма: ${ratingVolume}${ratingBaseStr}`);
         }
       } else {
         parts.push('Рейтинг: н/д (база недоступна)');

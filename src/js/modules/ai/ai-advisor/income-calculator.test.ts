@@ -38,6 +38,21 @@ vi.mock('xlsx', () => ({
   },
 }));
 
+// Mок MOEX ISS для bond-coupon-ltm — предотвращает реальный HTTP
+// к iss.moex.com (15s timeout) при тестовом таймауте 5s.
+const mockFetchPortfolioBondCouponsLtm = vi.fn().mockResolvedValue({
+  totalGross: 0,
+  totalNet: 0,
+  bonds: [],
+  status: 'OK' as const,
+  warnings: [],
+});
+
+vi.mock('./bond-coupon-ltm.js', () => ({
+  fetchPortfolioBondCouponsLtm: (...args: unknown[]) =>
+    mockFetchPortfolioBondCouponsLtm(...args),
+}));
+
 type Sheet = Record<string, unknown> & { '!ref': string };
 
 function makeSheet(headers: string[], rows: unknown[][]): Sheet {
@@ -82,14 +97,10 @@ const baseHeaders = [
 describe('calculatePortfolioIncome — QUIK dividends', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetchPortfolioBondCouponsLtm.mockClear();
   });
 
-  // B24-flaky: тест содержит облигацию RU000A, что запускает
-  // fetchPortfolioBondCouponsLtm() → fetchMoexCoupons() → реальный
-  // HTTP к MOEX ISS (timeout 15s). Тестовый таймаут = 5s → таймаут.
-  // Фикс: замокать moex-iss-client или убрать облигации из данных.
-  // Regress: 2026-11-27, runner: npx vitest run income-calculator
-  it.skip('LTM на всю позицию: не умножает на количество и считает НДФЛ (FLAKY: HTTP к MOEX)', async () => {
+  it('LTM на всю позицию: не умножает на количество и считает НДФЛ', async () => {
     setupWorkbook(
       makeSheet(
         [...baseHeaders, 'Дивиденды LTM'],

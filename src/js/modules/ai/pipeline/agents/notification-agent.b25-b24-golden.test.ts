@@ -135,15 +135,15 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
 
   // ─── B25: Знаменатель рейтингов ───
 
-  it('B25: скоры 0-100 → "85/100 · база: 3 эмитента"', () => {
+  it('B25: ранг 1 из 3 → «Общий рейтинг: 1 из 3»', () => {
     const agent = new NotificationAgent();
     const output = makeEmptyOutput();
     output.quotes['TICKER1'] = makeQuote({
       ticker: 'TICKER1',
       totalIssuersCount: 3,
-      ratingTotal: 85,
-      ratingDynamic: 70,
-      ratingVolume: 60,
+      ratingTotal: 1,
+      ratingDynamic: 2,
+      ratingVolume: 3,
     });
     output.quotes['TICKER2'] = makeQuote({
       ticker: 'TICKER2',
@@ -160,9 +160,9 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
         recommendedAction: 'HOLD',
         confidence: 0.8,
         rationale: 'test',
-        ratingTotal: 85,
-        ratingDynamic: 70,
-        ratingVolume: 60,
+        ratingTotal: 1,
+        ratingDynamic: 2,
+        ratingVolume: 3,
       },
     ];
 
@@ -175,12 +175,13 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       output.ai,
     );
 
-    // Рейтинги — скоры 0-100, знаменатель = 100, метка базы
-    expect(html).toContain('Общий рейтинг: 85/100 · база: 3 эмитентов');
-    expect(html).toContain('Рейтинг динамики: 70/100 · база: 3 эмитентов');
-    expect(html).toContain('Рейтинг объёма: 60/100 · база: 3 эмитентов');
-    // Знаменатель НЕ должен быть числом эмитентов (85/3 — ошибка)
-    expect(html).not.toMatch(/рейтинг.*\/3[^0-9]/i);
+    // Ранги: «N из {count}», не «N/100»
+    expect(html).toContain('Общий рейтинг: 1 из 3');
+    expect(html).toContain('Рейтинг динамики: 2 из 3');
+    expect(html).toContain('Рейтинг объёма: 3 из 3');
+    // Формат «N/100 · база» — ошибка
+    expect(html).not.toMatch(/рейтинг.*\/100/i);
+    expect(html).not.toMatch(/база.*эмитентов/i);
   });
 
   it('B25: нет totalIssuersCount → "н/д (база недоступна)"', () => {
@@ -188,7 +189,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
     const output = makeEmptyOutput();
     output.quotes['TICKER1'] = makeQuote({
       ticker: 'TICKER1',
-      ratingTotal: 85,
+      ratingTotal: 5,
     });
     (output.ai as any).recommendations = [
       {
@@ -196,7 +197,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
         recommendedAction: 'HOLD',
         confidence: 0.8,
         rationale: 'test',
-        ratingTotal: 85,
+        ratingTotal: 5,
       },
     ];
 
@@ -209,9 +210,9 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       output.ai,
     );
 
-    // Когда база недоступна — рейтинг "н/д", не "85/100"
+    // Когда база недоступна — рейтинг "н/д", не "5 из ..."
     expect(html).toContain('Рейтинг: н/д (база недоступна)');
-    expect(html).not.toContain('Общий рейтинг: 85');
+    expect(html).not.toContain('Общий рейтинг: 5');
   });
 
   // ─── B24: Позиция в диапазоне ───
