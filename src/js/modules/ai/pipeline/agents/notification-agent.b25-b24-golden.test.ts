@@ -3,6 +3,18 @@ import { NotificationAgent } from './notification-agent.js';
 import type { AssetAnalysis } from '../../../portfolio/portfolio-math/portfolio-math.js';
 import type { DataAgentOutput } from './data-agent.js';
 import type { AnalysisAgentOutput } from './analysis-agent.js';
+
+// Минимальный интерфейс для доступа к protected-методу в тестах
+interface WithBuildHtml {
+  buildHtmlReport(
+    a: unknown,
+    b: unknown,
+    c: unknown,
+    d: unknown,
+    e: unknown,
+    f: unknown,
+  ): string;
+}
 import type { AiAgentOutput } from './ai-agent.js';
 
 /**
@@ -154,7 +166,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       totalIssuersCount: 3,
     });
     // B25: рекомендации с extendedData (ratings)
-    (output.ai as any).recommendations = [
+    (output.ai as unknown as Record<string, unknown>).recommendations = [
       {
         ticker: 'TICKER1',
         recommendedAction: 'HOLD',
@@ -166,7 +178,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       },
     ];
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,
@@ -191,7 +203,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       ticker: 'TICKER1',
       ratingTotal: 5,
     });
-    (output.ai as any).recommendations = [
+    (output.ai as unknown as Record<string, unknown>).recommendations = [
       {
         ticker: 'TICKER1',
         recommendedAction: 'HOLD',
@@ -201,7 +213,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       },
     ];
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,
@@ -228,7 +240,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       rangePosition: 0,
     });
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,
@@ -252,7 +264,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       rangePosition: 0,
     });
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,
@@ -275,7 +287,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       rangePosition: 50,
     });
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,
@@ -301,7 +313,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       entrySignal: 'Нейтрально',
     });
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,
@@ -328,7 +340,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       entrySignal: 'Выгодная зона',
     });
 
-    const html = (agent as any).buildHtmlReport(
+    const html =     (agent as unknown as WithBuildHtml).buildHtmlReport(
       [],
       output.assetsAnalysis,
       output.quotes,

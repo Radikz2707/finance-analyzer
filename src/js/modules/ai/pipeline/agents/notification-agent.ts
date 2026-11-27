@@ -792,9 +792,32 @@ export class NotificationAgent extends AgentBase {
     const recs = ai.structuredRecommendations;
     // Fallback: если структурированные рекомендации пусты,
     // пробуем ai.recommendations (массив) — для тестов и старых путей.
-    const recsMap: Map<string, any> = recs && recs.size > 0
-      ? recs
-      : new Map((ai as any).recommendations?.map((r: any) => [r.ticker, r]));
+    type RecItem = {
+      ticker?: string;
+      recommendedAction?: string;
+      confidence?: number | null;
+      confidenceRaw?: number;
+      deferredBuyRub?: number | null;
+      monthlyContributionRub?: number | null;
+      keyCatalysts?: unknown[];
+      keyRisks?: unknown[];
+      policyBlocked?: boolean;
+      policyNote?: string;
+      rationale?: string;
+      name?: string;
+      minPrice?: number | null;
+      maxPrice?: number | null;
+      ratingTotal?: number | null;
+      ratingDynamic?: number | null;
+      ratingVolume?: number | null;
+      rangePosition?: number | null;
+      entrySignal?: string | null;
+    };
+    const rawRecs = (ai as unknown as Record<string, unknown>).recommendations;
+    const recsList: RecItem[] = Array.isArray(rawRecs) ? rawRecs : [];
+    const recsMap: Map<string, RecItem> = recs && recs.size > 0
+      ? (recs as unknown as Map<string, RecItem>)
+      : new Map(recsList.map((r: RecItem) => [r.ticker as string, r]));
 
     // B24/B25: когда рекомендаций нет, но есть quotes с расширенными данными —
     // рендерим секцию «Данные Excel» напрямую из quotes.
@@ -859,13 +882,13 @@ export class NotificationAgent extends AgentBase {
       const deferredBuyRub = rec.deferredBuyRub ?? null;
       const monthlyContributionRub = rec.monthlyContributionRub ?? null;
       const deferredAmount =
-        monthlyContributionRub !== null && monthlyContributionRub > 0
+        monthlyContributionRub != null && monthlyContributionRub > 0
           ? monthlyContributionRub
           : deferredBuyRub;
       const deferredLabel =
         deferredBuyRub !== null && deferredAmount !== null
           ? `🟢 Докупать из ежемесячного взноса (${Math.round(
-              deferredAmount,
+              deferredAmount as number,
             ).toLocaleString('ru-RU')} ₽/мес)`
           : null;
       const actionMismatch =
@@ -884,10 +907,12 @@ export class NotificationAgent extends AgentBase {
         confidenceRaw !== confidenceClamped;
 
       let confidenceDisplay = '';
-      if (confidenceClamped !== null && confidenceClamped !== undefined) {
-        const clampedPercent = Math.round(confidenceClamped * 100);
+      const clampedVal = confidenceClamped as number | null;
+      if (clampedVal !== null && clampedVal !== undefined) {
+        const clampedPercent = Math.round(clampedVal * 100);
         if (confidenceClampedApplied) {
-          const rawPercent = Math.round(confidenceRaw * 100);
+          const rawVal = confidenceRaw as number;
+          const rawPercent = Math.round(rawVal * 100);
           confidenceDisplay = ` · оценка модели: ${clampedPercent}% (raw: ${rawPercent}%, макро устарело)`;
         } else {
           confidenceDisplay = ` · оценка модели: ${clampedPercent}% (не вероятность)`;
