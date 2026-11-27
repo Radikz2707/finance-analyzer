@@ -1314,16 +1314,19 @@ export class NotificationAgent extends AgentBase {
         html +=
           '<div style="color: #c9d1d9; font-size: 13px; line-height: 1.65;">';
 
-        // B25: знаменатель рейтингов — динамический из Excel, fallback 100
-        const RATING_DENOMINATOR_FALLBACK = 100;
-        let ratingDenominator = RATING_DENOMINATOR_FALLBACK;
+        // B25: рейтинги — скоры 0-100 (не места). Знаменатель = 100.
+        // Метка базы: число эмитентов, среди которых вычислен скор.
+        // Когда база недоступна — рейтинг «н/д», не «/100».
+        const RATING_SCALE = 100;
+        let ratingBaseLabel = '';
         if (quotes) {
           const firstQuote = Object.values(quotes)[0];
-          if (firstQuote?.totalIssuersCount != null && firstQuote.totalIssuersCount > 0) {
-            ratingDenominator = firstQuote.totalIssuersCount;
+          const baseCount = firstQuote?.totalIssuersCount;
+          if (baseCount != null && baseCount > 0) {
+            ratingBaseLabel = ` · база: ${baseCount} эмитентов`;
           }
         }
-        const ratingDenomStr = String(ratingDenominator);
+        const ratingDenomStr = String(RATING_SCALE);
 
         // B24: позиция в диапазоне — детерминированный рендер
         const minEqMax =
@@ -1341,6 +1344,21 @@ export class NotificationAgent extends AgentBase {
           return `${rangePosition.toFixed(0)}%`;
         })();
 
+        // B24: проверка согласованности rangePosition + entrySignal
+        // Если позиция 0-1%, но сигнал ≠ "Выгодная зона" → данные из другой колонки
+        const SIGNAL_GOOD = 'выгодн';
+        const rangePositionSuspicious =
+          rangePosition != null &&
+          rangePosition > 0 &&
+          rangePosition < 5 &&
+          entrySignal &&
+          !entrySignal.toLowerCase().includes(SIGNAL_GOOD);
+        const consistencyWarning = rangePositionSuspicious
+          ? ' ⚠️ позиция <5% при сигнале «' +
+            entrySignal +
+            '» — возможно, данные из другой колонки'
+          : '';
+
         const parts: string[] = [];
         if (minPrice != null && maxPrice != null) {
           parts.push(
@@ -1348,16 +1366,22 @@ export class NotificationAgent extends AgentBase {
           );
         }
         if (rangePositionHtml) {
-          parts.push(`Позиция в диапазоне: ${rangePositionHtml}`);
+          parts.push(`Позиция в диапазоне: ${rangePositionHtml}${consistencyWarning}`);
         }
-        if (ratingTotal != null && ratingTotal > 0) {
-          parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}`);
-        }
-        if (ratingDynamic != null && ratingDynamic > 0) {
-          parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}`);
-        }
-        if (ratingVolume != null && ratingVolume > 0) {
-          parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}`);
+        // B25: рейтинги показываем ТОЛЬКО когда известна база (число эмитентов)
+        // Иначе — «н/д». Шкала скорa = 100, не число эмитентов.
+        if (ratingBaseLabel) {
+          if (ratingTotal != null && ratingTotal > 0) {
+            parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}${ratingBaseLabel}`);
+          }
+          if (ratingDynamic != null && ratingDynamic > 0) {
+            parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}${ratingBaseLabel}`);
+          }
+          if (ratingVolume != null && ratingVolume > 0) {
+            parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}${ratingBaseLabel}`);
+          }
+        } else {
+          parts.push('Рейтинг: н/д (база недоступна)');
         }
         if (entrySignal) {
           const signalColor = entrySignal.toLowerCase().includes('выгодн')
@@ -1501,14 +1525,14 @@ export class NotificationAgent extends AgentBase {
     );
     if (entries.length === 0) return '';
 
-    // B25: знаменатель рейтингов
-    const RATING_DENOMINATOR_FALLBACK = 100;
-    let ratingDenominator = RATING_DENOMINATOR_FALLBACK;
+    // B25: рейтинги — скоры 0-100, база = число эмитентов
+    const RATING_SCALE = 100;
+    let ratingBaseLabel = '';
     const firstQuote = Object.values(quotes)[0];
     if (firstQuote?.totalIssuersCount != null && firstQuote.totalIssuersCount > 0) {
-      ratingDenominator = firstQuote.totalIssuersCount;
+      ratingBaseLabel = ` · база: ${firstQuote.totalIssuersCount} эмитентов`;
     }
-    const ratingDenomStr = String(ratingDenominator);
+    const ratingDenomStr = String(RATING_SCALE);
 
     let html =
       '<div class="recommendations-section" style="margin-top: 20px; padding: 15px; background: rgba(86, 211, 100, 0.05); border: 1px solid rgba(86, 211, 100, 0.3); border-radius: 8px;">\n';
@@ -1540,6 +1564,19 @@ export class NotificationAgent extends AgentBase {
         return `${rangePosition.toFixed(0)}%`;
       })();
 
+      // B24: проверка согласованности rangePosition + entrySignal
+      const rangePositionSuspicious =
+        rangePosition != null &&
+        rangePosition > 0 &&
+        rangePosition < 5 &&
+        entrySignal &&
+        !entrySignal.toLowerCase().includes('выгодн');
+      const consistencyWarning = rangePositionSuspicious
+        ? ' ⚠️ позиция <5% при сигнале «' +
+          entrySignal +
+          '» — возможно, данные из другой колонки'
+        : '';
+
       const parts: string[] = [];
       if (minPrice != null && maxPrice != null) {
         parts.push(
@@ -1547,16 +1584,21 @@ export class NotificationAgent extends AgentBase {
         );
       }
       if (rangePositionHtml) {
-        parts.push(`Позиция в диапазоне: ${rangePositionHtml}`);
+        parts.push(`Позиция в диапазоне: ${rangePositionHtml}${consistencyWarning}`);
       }
-      if (ratingTotal != null && ratingTotal > 0) {
-        parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}`);
-      }
-      if (ratingDynamic != null && ratingDynamic > 0) {
-        parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}`);
-      }
-      if (ratingVolume != null && ratingVolume > 0) {
-        parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}`);
+      // B25: рейтинги показываем ТОЛЬКО когда известна база
+      if (ratingBaseLabel) {
+        if (ratingTotal != null && ratingTotal > 0) {
+          parts.push(`Общий рейтинг: ${ratingTotal}/${ratingDenomStr}${ratingBaseLabel}`);
+        }
+        if (ratingDynamic != null && ratingDynamic > 0) {
+          parts.push(`Рейтинг динамики: ${ratingDynamic}/${ratingDenomStr}${ratingBaseLabel}`);
+        }
+        if (ratingVolume != null && ratingVolume > 0) {
+          parts.push(`Рейтинг объёма: ${ratingVolume}/${ratingDenomStr}${ratingBaseLabel}`);
+        }
+      } else {
+        parts.push('Рейтинг: н/д (база недоступна)');
       }
       if (entrySignal) {
         const signalColor = entrySignal.toLowerCase().includes('выгодн')

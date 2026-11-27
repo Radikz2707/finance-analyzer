@@ -135,7 +135,7 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
 
   // ─── B25: Знаменатель рейтингов ───
 
-  it('B25: 3 эмитента → рейтинг 85/3, а не 85/100', () => {
+  it('B25: скоры 0-100 → "85/100 · база: 3 эмитента"', () => {
     const agent = new NotificationAgent();
     const output = makeEmptyOutput();
     output.quotes['TICKER1'] = makeQuote({
@@ -175,15 +175,15 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       output.ai,
     );
 
-    // Знаменатель = 3 (число эмитентов), а не 100
-    expect(html).toContain('Общий рейтинг: 85/3');
-    expect(html).toContain('Рейтинг динамики: 70/3');
-    expect(html).toContain('Рейтинг объёма: 60/3');
-    // Знаменатель 100 НЕ должен встречаться в рейтингах
-    expect(html).not.toMatch(/рейтинг.*\/100/i);
+    // Рейтинги — скоры 0-100, знаменатель = 100, метка базы
+    expect(html).toContain('Общий рейтинг: 85/100 · база: 3 эмитентов');
+    expect(html).toContain('Рейтинг динамики: 70/100 · база: 3 эмитентов');
+    expect(html).toContain('Рейтинг объёма: 60/100 · база: 3 эмитентов');
+    // Знаменатель НЕ должен быть числом эмитентов (85/3 — ошибка)
+    expect(html).not.toMatch(/рейтинг.*\/3[^0-9]/i);
   });
 
-  it('B25: нет totalIssuersCount → fallback 100', () => {
+  it('B25: нет totalIssuersCount → "н/д (база недоступна)"', () => {
     const agent = new NotificationAgent();
     const output = makeEmptyOutput();
     output.quotes['TICKER1'] = makeQuote({
@@ -209,8 +209,9 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
       output.ai,
     );
 
-    // Fallback на 100 когда totalIssuersCount отсутствует
-    expect(html).toContain('Общий рейтинг: 85/100');
+    // Когда база недоступна — рейтинг "н/д", не "85/100"
+    expect(html).toContain('Рейтинг: н/д (база недоступна)');
+    expect(html).not.toContain('Общий рейтинг: 85');
   });
 
   // ─── B24: Позиция в диапазоне ───
@@ -283,5 +284,61 @@ describe('B25+B24: NotificationAgent — знаменатель рейтинго
     );
 
     expect(html).toContain('Позиция в диапазоне: 50%');
+  });
+
+  // ─── B24: Согласованность rangePosition + entrySignal ───
+
+  it('B24: rangePosition=2%, сигнал "Нейтрально" → предупреждение', () => {
+    const agent = new NotificationAgent();
+    const output = makeEmptyOutput();
+    output.quotes['TICKER1'] = makeQuote({
+      ticker: 'TICKER1',
+      minPrice: 90,
+      maxPrice: 120,
+      currentPrice: 91,
+      rangePosition: 2,
+      entrySignal: 'Нейтрально',
+    });
+
+    const html = (agent as any).buildHtmlReport(
+      [],
+      output.assetsAnalysis,
+      output.quotes,
+      output.data,
+      output.analysis,
+      output.ai,
+    );
+
+    // Предупреждение о несоответствии
+    expect(html).toContain('Позиция в диапазоне: 2%');
+    expect(html).toContain('⚠️ позиция <5% при сигнале «Нейтрально»');
+    expect(html).toContain('возможно, данные из другой колонки');
+  });
+
+  it('B24: rangePosition=2%, сигнал "Выгодная зона" → без предупреждения', () => {
+    const agent = new NotificationAgent();
+    const output = makeEmptyOutput();
+    output.quotes['TICKER1'] = makeQuote({
+      ticker: 'TICKER1',
+      minPrice: 90,
+      maxPrice: 120,
+      currentPrice: 91,
+      rangePosition: 2,
+      entrySignal: 'Выгодная зона',
+    });
+
+    const html = (agent as any).buildHtmlReport(
+      [],
+      output.assetsAnalysis,
+      output.quotes,
+      output.data,
+      output.analysis,
+      output.ai,
+    );
+
+    expect(html).toContain('Позиция в диапазоне: 2%');
+    // Предупреждение о несоответствии НЕ должно содержаться
+    expect(html).not.toContain('позиция <5% при сигнале');
+    expect(html).not.toContain('возможно, данные из другой колонки');
   });
 });
