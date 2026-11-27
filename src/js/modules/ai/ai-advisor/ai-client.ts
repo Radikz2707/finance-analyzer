@@ -3,6 +3,7 @@ import {
   type AssetAnalysis,
 } from '../../portfolio/portfolio-math/portfolio-math.js';
 import { ValidationResult } from '../../portfolio/portfolio-math/portfolio-validator.js';
+import { isBondAsset, isEtFAsset } from './asset-classifier.js';
 import { BondReferenceData } from '../../data/xlsx-parser/xlsx-parser.js';
 import { fetchSmartLabBondByIsin } from '../../api/smart-lab-api/smart-lab-api.js';
 import { getPortfolioFundamentalsOnce } from '../../api/fundamentals-api.js';
@@ -608,28 +609,9 @@ export class AiClient {
     // Fallback: если assetType не распознан — используем name/ticker для эвристики
     if (stocksPct === 0 && bondsPct === 0) {
       for (const a of assetsAnalysis) {
-        const n = (a.name + ' ' + a.ticker).toUpperCase();
-        if (
-          n.includes('ОФЗ') ||
-          n.includes('ОБЛ') ||
-          n.includes('КУПОН') ||
-          n.includes('ФОНАРЕК') ||
-          n.includes('БРУС') ||
-          n.includes('ФОС') ||
-          n.includes('СЕЛИГДАР') ||
-          n.includes('ГТЛК') ||
-          n.includes('ФосАгро')
-        ) {
+        if (isBondAsset(a)) {
           bondsPct += a.currentPercent;
-        } else if (
-          n.includes('ETF') ||
-          n.includes('ФОНД') ||
-          n.includes('GPD') ||
-          n.includes('SPDR') ||
-          n.includes('TMX') ||
-          n.includes('ISHARES') ||
-          n.includes('VANGUARD')
-        ) {
+        } else if (isEtFAsset(a)) {
           etfPct += a.currentPercent;
         } else if (a.currentPercent > 0) {
           stocksPct += a.currentPercent;
@@ -1075,8 +1057,8 @@ export class AiClient {
     prompt += '2) P&L (ПРИБЫЛЬ/УБЫТОК):\n';
     prompt += '   Укажи: вложенный капитал, текущий результат в рублях и процентах.\n';
     prompt += '   Интерпретируй: "в плюсе" или "в минусе", относительно допустимой просадки 20%.\n';
-    prompt += '   Укажи: торговый результат по цене покупки.\n';
-    prompt += '   Пример: "Вложенный капитал составляет 830 690 ₽, что формирует нереализованный убыток в размере -69 838 ₽, или -8,41% от вложений. Текущая просадка находится в пределах допустимого лимита в 20%."\n\n';
+    prompt += '   Используй честный ярлык: число −X = реализованный (−A) − нереализованный (−B). Метка: «реализованный убыток».\n';
+    prompt += '   Пример: "Вложенный капитал составляет 830 690 ₽, формируя реализованный убыток в размере -X ₽, или -Y% от вложений. Текущая просадка находится в пределах допустимого лимита в 20%."\n\n';
 
     prompt += '3) ЛИКВИДНОСТЬ:\n';
     prompt += '   Укажи: свободный кэш (руб), средний ежемесячный взнос (руб).\n';
