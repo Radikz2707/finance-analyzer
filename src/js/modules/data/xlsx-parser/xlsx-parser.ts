@@ -125,7 +125,7 @@ export interface BondReferenceData {
    * F: Оборот — объём торгов.
    * Единица: RUB, период: уточнить в Excel.
    */
-  turnover: number;
+  turnover: number | undefined;
   /**
    * H: Размер купона — денежная выплата на одну облигацию.
    * Единица: RUB (уточнить в Excel).
@@ -782,14 +782,14 @@ export class XlsxParserModule {
           row['Стоимость'] ||
             row['Ликвидационная стоимость'] ||
             row['Балансовая стоимость'],
-        );
-        continue;
-      }
+       );
+       continue;
+     }
 
-      let liqPercent = this.parseValue(
-        row['%, активов, по ликвидационной стоимости'] || row['Доля'],
-      );
-      if (liqPercent > 0 && liqPercent <= 1) {
+     let liqPercent = this.parseValue(
+       row['%, активов, по ликвидационной стоимости'] ?? row['Доля'],
+     );
+     if (liqPercent > 0 && liqPercent <= 1) {
         liqPercent = Math.round(liqPercent * 100 * 100) / 100;
       }
 
@@ -812,10 +812,10 @@ export class XlsxParserModule {
         targetPct = Math.round(targetPct * 100 * 100) / 100;
       }
 
-      const nkd = this.parseValue(row['НКД'] || row['Накопленный купон']);
-      const couponRate = this.parseValue(
-        row['Купон, %'] || row['Ставка купона'],
-      );
+       const nkd = this.parseValue(row['НКД'] ?? row['Накопленный купон']);
+       const couponRate = this.parseValue(
+         row['Купон, %'] ?? row['Ставка купона'],
+       );
 
       // ─── Цена текущая и цена входа ─────────────────────────────────
       // Приоритет источников: «Цена» → «Стоимость» / «Позиция» →
@@ -1336,7 +1336,7 @@ export class XlsxParserModule {
       const priceWarning = priceLookup.priceWarning;
 
       let liqPercent = this.parseValue(
-        row['%, активов, по ликвидационной стоимости'] || row['Доля'],
+        row['%, активов, по ликвидационной стоимости'] ?? row['Доля'],
       );
       if (liqPercent > 0 && liqPercent <= 1)
         liqPercent = Math.round(liqPercent * 100 * 100) / 100;
@@ -1347,15 +1347,19 @@ export class XlsxParserModule {
       if (balPercent > 0 && balPercent <= 1)
         balPercent = Math.round(balPercent * 100 * 100) / 100;
 
-      const targetPct = this.parseOptionalTargetPercent(
-        this.findColumnValue(row, [
-          config.QUIK_COLUMN_TARGET_PCT_ALT1,
-          config.QUIK_COLUMN_TARGET_PCT,
-        ]),
-      );
+       const targetPct = this.parseOptionalTargetPercent(
+         this.findColumnValue(row, [
+           config.QUIK_COLUMN_TARGET_PCT_ALT1,
+           config.QUIK_COLUMN_TARGET_PCT,
+         ]),
+       );
 
-      const nkd = this.parseValue(row['НКД'] || row['Накопленный купон']);
-      const dynamicsPercent = this.parseValue(row['Динамика актива']);
+       const nkdRaw = row['НКД'] ?? row['Накопленный купон'];
+       const nkd =
+         nkdRaw != null && String(nkdRaw).trim() !== ''
+           ? this.parseValue(nkdRaw)
+           : undefined;
+       const dynamicsPercent = this.parseValue(row['Динамика актива']);
       const liqValue = currentPrice * quantity;
 
       let holdOnly = false;
@@ -1812,14 +1816,14 @@ export class XlsxParserModule {
       const cleanName = rawName.replace(/\s+/g, ' ').trim();
 
       // Текущая цена
-      const currentPrice = this.parseValue(row['Цена послед.'] || row['Цена']);
+      const currentPrice = this.parseValue(row['Цена послед.'] ?? row['Цена']);
 
       // Пропускаем строки без цены (заголовки, пустые строки)
       if (currentPrice <= 0) continue;
 
       // Дневная динамика
       const rawDynamics = this.parseValue(
-        row['% измен.закр.'] || row['Динамика'] || row['Изменение'],
+        row['% измен.закр.'] ?? row['Динамика'] ?? row['Изменение'],
       );
       // Фильтр аномальных значений (лимит Мосбиржи 20%, ставим 25% с запасом)
       const dailyDynamicsPercent =
@@ -2248,13 +2252,15 @@ export class XlsxParserModule {
         ? this.parseValue(row[yieldKey]) ?? 0
         : 0;
 
-      // F: Оборот
+      // F: Оборот — пустая ячейка → undefined (trigger fallback), 0 → «нет торгов»
       const turnoverKey = this.resolveRowKey(row, [
         config.BONDS_COLUMN_TURNOVER,
       ]);
-      const turnover = turnoverKey
-        ? this.parseValue(row[turnoverKey]) ?? 0
-        : 0;
+      const turnoverRaw = turnoverKey ? row[turnoverKey] : undefined;
+      const turnover =
+        turnoverRaw != null && String(turnoverRaw).trim() !== ''
+          ? this.parseValue(turnoverRaw)
+          : undefined;
 
       // H: Размер купона
       const couponAmountKey = this.resolveRowKey(row, [

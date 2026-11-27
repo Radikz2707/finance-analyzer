@@ -845,7 +845,7 @@ ${rebalanceData.reduceList}
       ? `
 === ЛИКВИДНОСТЬ ПОРТФЕЛЯ ===
 Статус: ${liquidityContext.summary.status === 'HEALTHY' ? 'Здоровый' : liquidityContext.summary.status === 'WARNING' ? 'ВНИМАНИЕ' : 'КРИТИЧЕСКИЙ'}
-Высокая: ${liquidityContext.summary.highLiquidityPct.toFixed(1)}% | Средняя: ${liquidityContext.summary.mediumLiquidityPct.toFixed(1)}% | Низкая: ${liquidityContext.summary.lowLiquidityPct.toFixed(1)}% | Критическая: ${liquidityContext.summary.criticalLiquidityPct.toFixed(1)}% (${liquidityContext.summary.deadAssetsCount} активов)
+Высокая: ${liquidityContext.summary.highLiquidityPct.toFixed(1)}% | Средняя: ${liquidityContext.summary.mediumLiquidityPct.toFixed(1)}% | Низкая: ${liquidityContext.summary.lowLiquidityPct.toFixed(1)}% | Нет данных: ${liquidityContext.summary.unknownCount} активов
 
 ${liquidityContext.warnings.length > 0 ? 'Предупреждения:\n' + liquidityContext.warnings.map((w: string) => '• ' + w).join('\n') : ''}
 ${liquidityContext.recommendations.length > 0 ? 'Рекомендации:\n' + liquidityContext.recommendations.map((r: string) => '• ' + r).join('\n') : ''}

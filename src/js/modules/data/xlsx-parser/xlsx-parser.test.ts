@@ -2657,4 +2657,83 @@ describe('XlsxParserModule', () => {
       expect(bond?.yield).toBe(15);
     });
   });
+
+  // ─── B13: НКД — 3 состояния (пусто → fallback, 0 → 0, число → значение) ───
+
+  describe('B13: НКД — 3 состояния парсинга из QUIK-листа', () => {
+    function mockQuikSheet(nkdValue: string | number | undefined) {
+      mockReadFile.mockReturnValue({
+        SheetNames: ['QUIK', 'Портфель_S04J3LB'],
+        Sheets: {
+          QUIK: { '!ref': 'A1:Z50' },
+          Портфель_S04J3LB: { '!ref': 'A1:Z100' },
+        },
+      });
+
+      mockSheetToJson.mockImplementation((sheet: { '!ref'?: string }) => {
+        if (sheet['!ref'] === 'A1:Z50') {
+          return [
+            {
+              Инструмент: 'Тестовая',
+              'Код инструмента': 'RU000A10ZZZZ',
+              'Вид активов': 'Облигация',
+              '%, активов, по ликвидационной стоимости': 5,
+              '%, активов, по балансовой стоимости': 5,
+              'Target Percent': 10,
+              'Балансовая цена': 1000,
+              Стоимость: 10000,
+              Позиция: 10,
+              'Нереализованная прибыль': 0,
+              'Динамика актива': 0,
+              НКД: nkdValue,
+            },
+          ];
+        }
+        if (sheet['!ref'] === 'A1:Z100') {
+          return [
+            {
+              Инструмент: 'Тестовая',
+              'Код инструмента': 'RU000A10ZZZZ',
+              'Вид активов': 'Облигация',
+              '%, активов': 5,
+              'Целевая доля, %': 10,
+              'Балансовая цена': 1000,
+              'Балансовая стоимость': 10000,
+              Стоимость: 10000,
+              Позиция: 10,
+              'Нереализованная прибыль': 0,
+              'Динамика актива': 0,
+            },
+          ];
+        }
+        return [];
+      });
+
+      mockDecodeRange.mockReturnValue({
+        s: { r: 0, c: 0 },
+        e: { r: 50, c: 25 },
+      });
+    }
+
+    it('пустая ячейка НКД → undefined (не 0)', async () => {
+      mockQuikSheet('');
+      const aggregated = await parser.parseAggregatedPortfolio();
+      const bond = aggregated.find((a) => a.ticker === 'RU000A10ZZZZ');
+      expect(bond!.nkdRub).toBeUndefined();
+    });
+
+    it('НКД = 0 → 0 (легитимное значение, бескупонная)', async () => {
+      mockQuikSheet(0);
+      const aggregated = await parser.parseAggregatedPortfolio();
+      const bond = aggregated.find((a) => a.ticker === 'RU000A10ZZZZ');
+      expect(bond!.nkdRub).toBe(0);
+    });
+
+    it('НКД = число → значение', async () => {
+      mockQuikSheet(3407.14);
+      const aggregated = await parser.parseAggregatedPortfolio();
+      const bond = aggregated.find((a) => a.ticker === 'RU000A10ZZZZ');
+      expect(bond!.nkdRub).toBe(3407.14);
+    });
+  });
 });

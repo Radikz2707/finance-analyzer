@@ -916,8 +916,8 @@ export class ScenarioAgent extends AgentBase {
   ): ScenarioResult | null {
     // Дефицитные активы (BUY/дефицит по PortfolioMath) — кандидаты на покупку
     const buyCandidates = assets
-      .filter((a) => a.status === 'BUY' || a.deficitRub > 0)
-      .sort((a, b) => b.deficitRub - a.deficitRub);
+      .filter((a) => a.status === 'BUY' || (a.deficitRub != null && a.deficitRub > 0))
+      .sort((a, b) => (b.deficitRub ?? 0) - (a.deficitRub ?? 0));
 
     const noSell = new Set(noSellTickers.map((t) => t.toUpperCase()));
 

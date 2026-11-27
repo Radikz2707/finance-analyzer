@@ -955,6 +955,13 @@ export class PipelineCoordinator {
           noSellAssetTypes: userPolicy.noSellAssetTypes,
           policyWarnings: userPolicyLoad.warnings,
           bondYields,
+          // LTM-купонная доходность: totalCouponsGross / allocationBaseValue × 100
+          bondLtmYieldPercent:
+            macroGoalsJson.totalLiquidationValue > 0 &&
+            income.totalCouponsGross != null &&
+            income.totalCouponsGross > 0
+              ? (income.totalCouponsGross / macroGoalsJson.totalLiquidationValue) * 100
+              : undefined,
           dividendYields,
           dividendYieldsMeta,
         };

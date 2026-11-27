@@ -1052,6 +1052,12 @@ export class NotificationAgent extends AgentBase {
         if (liquidationDays != null && liquidationDays > 0) {
           liquidityText += `, продажа за ${liquidationDays} дн.`;
         }
+        // Провенанс источника оборота
+        const turnoverSource = (rec as { turnoverSource?: string })
+          .turnoverSource;
+        if (turnoverSource && turnoverSource !== 'EXCEL') {
+          liquidityText += ` [источник: ${turnoverSource === 'SMART_LAB' ? 'Smart-Lab' : 'MOEX'}]`;
+        }
         html +=
           '<div style="margin-bottom: 14px; padding: 12px 14px; background: rgba(86,211,100,0.03); border: 1px solid rgba(86,211,100,0.1); border-radius: 7px;">\n';
         html +=

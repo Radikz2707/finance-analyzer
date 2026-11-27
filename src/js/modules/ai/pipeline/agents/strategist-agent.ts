@@ -68,6 +68,12 @@ export interface StrategistAgentInput {
   policyWarnings?: string[];
   /** Доходности облигаций (QUIK yield), % годовых, по тикеру/ISIN */
   bondYields?: Record<string, number | null>;
+  /** LTM-купонный доход облигаций, % годовых, по тикеру/ISIN */
+  bondLtmYields?: Record<string, number | null>;
+  /** Взвешенная LTM-купонная доходность облигационной части, % годовых
+   * Рассчитывается из totalCouponsGross / allocationBaseValue × 100.
+   * Используется вместо bondLtmYields для точного расчёта LTM. */
+  bondLtmYieldPercent?: number;
   /** Дивидендные доходности акций, % годовых, по тикеру */
   dividendYields?: Record<string, number | null>;
   /** Источник и дата дивидендной доходности по тикеру */
@@ -134,29 +140,31 @@ export interface StrategyStep {
  * не прогнозируется.
  */
 export interface StrategyIncomeAnchor {
-  /** Взвешенная купонная доходность облигационной части, % годовых */
-  bondYieldPercent: number | null;
-  /** Взвешенная дивидендная доходность акционной части, % годовых */
-  dividendYieldPercent: number | null;
-  /** Итоговый купонно-дивидендный доход, % годовых */
-  totalYieldPercent: number | null;
-  /** Причина, по которой доходность рассчитать нельзя */
-  unavailableReason: string | null;
-  /** Источник дивидендной части якоря */
-  dividendSource:
-    | 'BROKER'
-    | 'MOEX_ISS'
-    | 'EXCEL_DIVIDENDS'
-    | 'EXCEL_DECLARED'
-    | 'SMART_LAB'
-    | 'MIXED'
-    | null;
-  /** Дата источника дивидендной части */
-  dividendAsOf: string | null;
-  /** LTM (полученные) или DECLARED (форвардные) */
-  dividendKind: 'LTM' | 'DECLARED' | 'MIXED' | 'UNKNOWN' | null;
-  /** Готовая строка для отчёта */
-  text: string;
+   /** Взвешенная купонная доходность облигационной части, % годовых (YTM — проекция) */
+   bondYieldPercent: number | null;
+   /** Взвешенный LTM-купонный доход облигационной части, % годовых */
+   bondLtmYieldPercent: number | null;
+   /** Взвешенная дивидендная доходность акционной части, % годовых */
+   dividendYieldPercent: number | null;
+   /** Итоговый купонно-дивидендный доход, % годовых */
+   totalYieldPercent: number | null;
+   /** Причина, по которой доходность рассчитать нельзя */
+   unavailableReason: string | null;
+   /** Источник дивидендной части якоря */
+   dividendSource:
+     | 'BROKER'
+     | 'MOEX_ISS'
+     | 'EXCEL_DIVIDENDS'
+     | 'EXCEL_DECLARED'
+     | 'SMART_LAB'
+     | 'MIXED'
+     | null;
+   /** Дата источника дивидендной части */
+   dividendAsOf: string | null;
+   /** LTM (полученные) или DECLARED (форвардные) */
+   dividendKind: 'LTM' | 'DECLARED' | 'MIXED' | 'UNKNOWN' | null;
+   /** Готовая строка для отчёта */
+   text: string;
 }
 
 /** Инвестиционная стратегия */
@@ -409,9 +417,11 @@ function calculateWeightedYield(
   };
 }
 
-function calculateIncomeAnchor(
+export function calculateIncomeAnchor(
   assetsAnalysis: AssetAnalysis[],
   bondYields: Record<string, number | null> | undefined,
+  bondLtmYields: Record<string, number | null> | undefined,
+  bondLtmYieldPercent: number | undefined,
   dividendYields: Record<string, number | null> | undefined,
   dividendYieldsMeta?: StrategistAgentInput['dividendYieldsMeta'],
 ): StrategyIncomeAnchor {
@@ -423,6 +433,12 @@ function calculateIncomeAnchor(
   );
 
   const bondPart = calculateWeightedYield(bondAssets, bondYields);
+  // bondLtmYieldPercent — точный расчёт из totalCouponsGross / allocationBaseValue
+  // fallback: bondLtmYields (если передан) → null
+  const bondLtmPart =
+    bondLtmYieldPercent !== undefined
+      ? { value: bondLtmYieldPercent, missingTickers: [], hasAssets: true, coveredPercent: bondPart.coveredPercent }
+      : calculateWeightedYield(bondAssets, bondLtmYields);
   const dividendPart = calculateWeightedYield(stockAssets, dividendYields);
   const hasAnyAssetClass = bondPart.hasAssets || dividendPart.hasAssets;
 
@@ -432,7 +448,7 @@ function calculateIncomeAnchor(
 
   const totalYieldPercent =
     hasAnyAssetClass && bondUsable && dividendUsable
-      ? (bondPart.value ?? 0) + (dividendPart.value ?? 0)
+      ? (bondLtmPart.value ?? bondPart.value ?? 0) + (dividendPart.value ?? 0)
       : null;
 
   let unavailableReason: string | null = null;
@@ -524,13 +540,24 @@ function calculateIncomeAnchor(
 
   const text =
     totalYieldPercent !== null
-      ? `Портфель несёт купонно-дивидендный доход ~${formatYield(totalYieldPercent)}% годовых, ` +
-        `если эмитенты выполнят выплаты; рыночная переоценка не прогнозируется.${dividendSourceNote}${coverageNote}`
+      ? `Купонно-дивидендный доход (LTM): ~${formatYield(
+          bondLtmPart.value !== null
+            ? (bondLtmPart.value ?? 0) + (dividendPart.value ?? 0)
+            : totalYieldPercent,
+        )}% годовых, если эмитенты выполнят выплаты; рыночная переоценка не прогнозируется.` +
+        (bondLtmPart.value !== null
+          ? ` LTM-купон: ~${formatYield(bondLtmPart.value)}%. `
+          : '') +
+        (bondPart.value !== null
+          ? `YTM-композит: ~${formatYield(bondPart.value)}%. `
+          : '') +
+        `${dividendSourceNote}${coverageNote}`
       : `Купонно-дивидендный доход рассчитать нельзя: ${unavailableReason}. ` +
         'Прогноз недоступен. Рыночная переоценка не прогнозируется.';
 
   return {
     bondYieldPercent: bondPart.value,
+    bondLtmYieldPercent: bondLtmPart.value,
     dividendYieldPercent: dividendPart.value,
     totalYieldPercent,
     unavailableReason,
@@ -774,6 +801,8 @@ export class StrategistAgent extends AgentBase {
     const incomeAnchor = calculateIncomeAnchor(
       assetsAnalysis,
       input.bondYields,
+      input.bondLtmYields,
+      input.bondLtmYieldPercent,
       input.dividendYields,
       input.dividendYieldsMeta,
     );

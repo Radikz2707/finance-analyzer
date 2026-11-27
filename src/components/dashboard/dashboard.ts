@@ -376,9 +376,9 @@ export class DashboardReportBuilder {
       (totalVal === '—' ? '' : ' ₽') +
       '</div>' +
       "<div class='card-sub'>бумаги по рынку + кэш; базис ребалансировки дополнительно включает НКД " +
-      (totalNkd != null && totalNkd > 0
-        ? totalNkd.toLocaleString('ru-RU') + ' ₽'
-        : '—') +
+       (totalNkd != null
+         ? totalNkd.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₽'
+         : '—') +
       '</div>' +
       '</div>' +
       "<div class='card'>" +

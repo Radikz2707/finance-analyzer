@@ -12,15 +12,16 @@ import {
 } from './strategy-validator.js';
 
 const EMPTY_ANCHOR: StrategyIncomeAnchor = {
-  bondYieldPercent: null,
-  dividendYieldPercent: null,
-  totalYieldPercent: null,
-  unavailableReason: 'нет данных',
-  dividendSource: null,
-  dividendAsOf: null,
-  dividendKind: null,
-  text: 'Прогноз недоступен.',
-};
+   bondYieldPercent: null,
+   bondLtmYieldPercent: null,
+   dividendYieldPercent: null,
+   totalYieldPercent: null,
+   unavailableReason: 'нет данных',
+   dividendSource: null,
+   dividendAsOf: null,
+   dividendKind: null,
+   text: 'Прогноз недоступен.',
+ };
 
 function createAsset(o: Partial<AssetAnalysis> = {}): AssetAnalysis {
   return {

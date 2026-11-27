@@ -1,4 +1,9 @@
-import { buildStep, type StrategyCandidate, type AssetAnalysis } from './strategist-agent.js';
+import {
+  buildStep,
+  type StrategyCandidate,
+  type AssetAnalysis,
+  calculateIncomeAnchor,
+} from './strategist-agent.js';
 
 // ──────────────────────────────────────────────
 // Golden-render: rationale стратегии
@@ -50,11 +55,8 @@ describe('Golden-render: rationale стратегии — PortfolioMath', () => 
 
     const step = buildStep(candidate, 1, 50000);
 
-    // Rationale содержит "PortfolioMath: BUY"
     expect(step.rationale).toContain('PortfolioMath: BUY');
-    // Не содержит ссылки на AI-карточку
     expect(step.rationale).not.toMatch(/соответствует действию карточки BUY/i);
-    // Упоминает дефицит доли (регистронезависимо)
     expect(step.rationale.toLowerCase()).toContain('дефицит доли');
   });
 
@@ -78,9 +80,7 @@ describe('Golden-render: rationale стратегии — PortfolioMath', () => 
 
     const step = buildStep(candidate, 1, 30000);
 
-    // Rationale содержит "PortfolioMath: REDUCE"
     expect(step.rationale).toContain('PortfolioMath: REDUCE');
-    // Упоминает профицит доли (регистронезависимо)
     expect(step.rationale.toLowerCase()).toContain('профицит доли');
   });
 
@@ -106,5 +106,150 @@ describe('Golden-render: rationale стратегии — PortfolioMath', () => 
 
     expect(step.rationale).toContain('PortfolioMath: NEW');
     expect(step.rationale.toLowerCase()).toContain('дефицит доли');
+  });
+});
+
+// ──────────────────────────────────────────────
+// B18: Golden-тест якоря — LTM vs YTM (числовая семантика)
+// ──────────────────────────────────────────────
+
+describe('B18: Golden-тест якоря — LTM vs YTM (числовая семантика)', () => {
+  function makeBond(overrides: Partial<AssetAnalysis> = {}): AssetAnalysis {
+    return {
+      ticker: 'RU000A10GC20',
+      name: 'ВИС',
+      assetType: 'О',
+      currentPercent: 4.8,
+      targetPercent: 4.2,
+      deficitRub: -3000,
+      status: 'STABLE',
+      dynamicsPercent: -2,
+      nkdRub: 431.4,
+      nominal: 1000,
+      quantity: 30,
+      balancePrice: 1009.22,
+      currentPrice: 986.5,
+      priceUnit: 'PERCENT_OF_NOMINAL',
+      priceNormalized: true,
+      priceSource: 'MOEX_ISS',
+      unrealizedProfitRub: -681,
+      priority: 0,
+      isConcentrated: false,
+      ...overrides,
+    };
+  }
+
+  function makeStock(overrides: Partial<AssetAnalysis> = {}): AssetAnalysis {
+    return {
+      ticker: 'SBER',
+      name: 'Сбербанк',
+      assetType: 'А',
+      currentPercent: 10.9,
+      targetPercent: 11.5,
+      deficitRub: -3000,
+      status: 'STABLE',
+      dynamicsPercent: 1,
+      nkdRub: 0,
+      nominal: 0,
+      quantity: 234,
+      balancePrice: 282.62,
+      currentPrice: 284.94,
+      priceUnit: 'RUB',
+      priceNormalized: true,
+      priceSource: 'MOEX_ISS',
+      unrealizedProfitRub: 699,
+      priority: 0,
+      isConcentrated: false,
+      ...overrides,
+    };
+  }
+
+  it('anchor.text начинается с «Купонно-дивидендный доход (LTM):»', () => {
+    const bonds = [makeBond()];
+    const stocks = [makeStock()];
+    const all = [...bonds, ...stocks];
+
+    const anchor = calculateIncomeAnchor(
+      all,
+      { 'RU000A10GC20': 13.2 },
+      undefined,
+      7.0,
+      { 'SBER': 3.7 },
+    );
+
+    expect(anchor.text).toMatch(/^Купонно-дивидендный доход \(LTM\):/);
+  });
+
+  it('anchor.text: LTM-купон ~7,0%, YTM-композит ~13,2%', () => {
+    const bonds = [makeBond()];
+    const stocks = [makeStock()];
+    const all = [...bonds, ...stocks];
+
+    const anchor = calculateIncomeAnchor(
+      all,
+      { 'RU000A10GC20': 13.2 },
+      undefined,
+      7.0,
+      { 'SBER': 3.7 },
+    );
+
+    expect(anchor.text).toContain('LTM-купон:');
+    expect(anchor.text).toContain('YTM-композит:');
+    expect(anchor.text).toMatch(/LTM-купон: ~7,0%/);
+    expect(anchor.text).not.toMatch(/LTM-купон: ~13/);
+  });
+
+  it('anchor.text: нет «~13» в купонной части (только YTM)', () => {
+    const bonds = [makeBond()];
+    const stocks = [makeStock()];
+    const all = [...bonds, ...stocks];
+
+    const anchor = calculateIncomeAnchor(
+      all,
+      { 'RU000A10GC20': 13.2 },
+      undefined,
+      7.0,
+      { 'SBER': 3.7 },
+    );
+
+    expect(anchor.text).not.toMatch(/LTM-купон: ~13/);
+  });
+
+  it('bondLtmYieldPercent = 7.0 (прямое, не взвешенное)', () => {
+    const bonds = [makeBond()];
+    const stocks = [makeStock()];
+    const all = [...bonds, ...stocks];
+
+    const anchor = calculateIncomeAnchor(
+      all,
+      { 'RU000A10GC20': 13.2 },
+      undefined,
+      7.0,
+      { 'SBER': 3.7 },
+    );
+
+    expect(anchor.bondLtmYieldPercent).toBe(7.0);
+    expect(anchor.bondYieldPercent).toBe(13.2 * (4.8 / 100));
+    expect(anchor.bondYieldPercent).not.toBe(anchor.bondLtmYieldPercent);
+  });
+
+  it('anchor.text: общий доход ~7,4% (LTM 7.0 + вклад акций 0.4%)', () => {
+    const bonds = [makeBond()];
+    const stocks = [makeStock()];
+    const all = [...bonds, ...stocks];
+
+    const anchor = calculateIncomeAnchor(
+      all,
+      { 'RU000A10GC20': 13.2 },
+      undefined,
+      7.0,
+      { 'SBER': 3.7 },
+    );
+
+    // bondLtmYieldPercent = 7.0 (вклад облигаций в портфель)
+    // dividendPart = 3.7 * 10.9/100 = 0.4 (вклад акций в портфель)
+    // Итого: 7.0 + 0.4 = 7.4
+    expect(anchor.text).toMatch(/7,4%/);
+    expect(anchor.text).not.toMatch(/16,9%/);
   });
 });

@@ -5,6 +5,7 @@ import {
 import type { AssetAnalysis } from '../../portfolio/portfolio-math/portfolio-math.js';
 import { byName } from '../../../../../fixtures/byName.js';
 import { BOND_THRESHOLDS } from './liquidity-analyzer.js';
+import { DashboardReportBuilder } from '../../../../components/dashboard/dashboard.js';
 
 describe('Golden-render: baseline-full — состав портфеля', () => {
   const fixture = byName('baseline-full');
@@ -202,6 +203,42 @@ describe('Golden-render: baseline-sources-fail — NO_DATA инжекция', ()
   });
 });
 
+// ─── assetType кодпоинты: U+041E / U+0410 (кириллица) ──────────────
+
+describe('assetType: кодпоинты U+041E (О) и U+0410 (А) — не mojibake', () => {
+  const fixture = byName('baseline-full');
+  const assets = fixture.assets as AssetAnalysis[];
+
+  it('облигации: assetType[0].charCodeAt(0) === 0x041E (кирилл. О)', () => {
+    const bonds = assets.filter((a) => a.assetType === 'О');
+    expect(bonds.length).toBe(10);
+    for (const bond of bonds) {
+      expect(bond.assetType.length).toBeGreaterThan(0);
+      expect(bond.assetType.charCodeAt(0)).toBe(0x041E); // U+041E = кирилл. О
+    }
+  });
+
+  it('акции: assetType[0].charCodeAt(0) === 0x0410 (кирилл. А)', () => {
+    const stocks = assets.filter((a) => a.assetType === 'А');
+    expect(stocks.length).toBe(4);
+    for (const stock of stocks) {
+      expect(stock.assetType.length).toBeGreaterThan(0);
+      expect(stock.assetType.charCodeAt(0)).toBe(0x0410); // U+0410 = кирилл. А
+    }
+  });
+
+  it('никакой латиницы: ни одной О (U+004F) или A (U+0041) в assetType', () => {
+    for (const asset of assets) {
+      for (let i = 0; i < asset.assetType.length; i++) {
+        const cp = asset.assetType.charCodeAt(i);
+        // U+004F = латинская O, U+0041 = латинская A
+        expect(cp).not.toBe(0x004F);
+        expect(cp).not.toBe(0x0041);
+      }
+    }
+  });
+});
+
 describe('Golden-render: baseline-sources-fail — рендер идентичен baseline-full', () => {
   it('HTML-рендер совпадает', () => {
     const full = byName('baseline-full').assets as AssetAnalysis[];
@@ -211,5 +248,111 @@ describe('Golden-render: baseline-sources-fail — рендер идентиче
     expect(r1.priorityBlock).toBe(r2.priorityBlock);
     expect(r1.tableRows).toBe(r2.tableRows);
     expect(r1.barRows).toBe(r2.barRows);
+  });
+});
+
+// ─── B12: totalNkd rendering rule ───────────────────────────────────
+
+describe('B12: totalNkd rendering — правило: != null → число, null → «—»', () => {
+
+  it('totalNkd = null → «—» в базисе ребалансировки', () => {
+    const builder = DashboardReportBuilder.fromOrdersAndAssets(
+      [],
+      [],
+      undefined,
+      {
+        totalVal: 609310,
+        freeCash: 12000,
+        totalInvested: 500000,
+        resultC10: 45000,
+        profitC11: 59310,
+        investedNet: 500000,
+        c10Color: '#56d364',
+        c11Color: '#56d364',
+        cbrRate: 21,
+        dateStr: '25.11.2026',
+        timeStr: '14:00',
+        aiBoxHtml: 'test',
+        totalNkd: undefined as unknown as number,
+      },
+    );
+    const html = builder.buildHtml();
+    expect(html).toContain('базис ребалансировки дополнительно включает НКД —');
+  });
+
+  it('totalNkd = 0 → «0,00 ₽»', () => {
+    const builder = DashboardReportBuilder.fromOrdersAndAssets(
+      [],
+      [],
+      undefined,
+      {
+        totalVal: 609310,
+        freeCash: 12000,
+        totalInvested: 500000,
+        resultC10: 45000,
+        profitC11: 59310,
+        investedNet: 500000,
+        c10Color: '#56d364',
+        c11Color: '#56d364',
+        cbrRate: 21,
+        dateStr: '25.11.2026',
+        timeStr: '14:00',
+        aiBoxHtml: 'test',
+        totalNkd: 0,
+      },
+    );
+    const html = builder.buildHtml();
+    expect(html).toContain('0,00 ₽');
+    expect(html).not.toContain('базис ребалансировки дополнительно включает НКД —');
+  });
+
+  it('totalNkd = 3646.06 → «3\u00A0646,06 ₽»', () => {
+    const builder = DashboardReportBuilder.fromOrdersAndAssets(
+      [],
+      [],
+      undefined,
+      {
+        totalVal: 609310,
+        freeCash: 12000,
+        totalInvested: 500000,
+        resultC10: 45000,
+        profitC11: 59310,
+        investedNet: 500000,
+        c10Color: '#56d364',
+        c11Color: '#56d364',
+        cbrRate: 21,
+        dateStr: '25.11.2026',
+        timeStr: '14:00',
+        aiBoxHtml: 'test',
+        totalNkd: 3646.06,
+      },
+    );
+    const html = builder.buildHtml();
+    expect(html).toContain('3\u00A0646,06 ₽');
+  });
+
+  it('totalNkd = 42391.12 → «42\u00A0391,12 ₽» (gross купоны LTM)', () => {
+    const builder = DashboardReportBuilder.fromOrdersAndAssets(
+      [],
+      [],
+      undefined,
+      {
+        totalVal: 609310,
+        freeCash: 12000,
+        totalInvested: 500000,
+        resultC10: 45000,
+        profitC11: 59310,
+        investedNet: 500000,
+        c10Color: '#56d364',
+        c11Color: '#56d364',
+        cbrRate: 21,
+        dateStr: '25.11.2026',
+        timeStr: '14:00',
+        aiBoxHtml: 'test',
+        totalNkd: 42391.12,
+      },
+    );
+    const html = builder.buildHtml();
+    expect(html).toContain('42\u00A0391,12 ₽');
   });
 });
