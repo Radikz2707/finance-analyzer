@@ -18,6 +18,8 @@ export interface AiModelConfig {
   modelName: string;
   /** Максимальное количество токенов в ответе */
   maxTokens: number;
+  /** Размер контекстного окна (num_ctx) для Ollama */
+  numCtx?: number;
   /** Температура генерации (0-1) */
   temperature: number;
   /** Seed для детерминированной генерации (null = случайный) */
@@ -41,11 +43,12 @@ export const AI_MODELS: AiModelConfig[] = [
     // Имя модели берётся из OLLAMA_MODEL_NAME (env OLLAMA_MODEL, дефолт
     // qwen3.5:9b) — единая точка смены модели для всего проекта.
     modelName: OLLAMA_MODEL_NAME,
-    // 12284 токена: полный отчёт (JSON-блок ~1.5k + 7 секций + таблица +
-    // план ребалансировки ~5-6k). 4096 приводило к ОБРЫВУ отчёта.
-    // num_ctx 20480 + num_predict 16384 (ollama-stream.ts) = промпт ~12k + ответ 4k = 16k.
-    // Таймауты увеличены до 30 минут.
-    maxTokens: 12284,
+    // 16384 токенов контекста + num_predict: 4096 (ollama-stream.ts) —
+    // достаточно для полного отчёта на qwen3.6:35b-a3b (32 ГБ RAM).
+    // KV-кэш qwen3.6:35b-a3b при 16384 = ~170 МиБ (гибридное внимание,
+    // 40 слоёв в RS-буфере), память контекста некритична.
+    numCtx: 16384,
+    maxTokens: 8192,
     temperature: 0.2,
     seed: 42,
     priority: 1,

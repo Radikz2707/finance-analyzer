@@ -116,6 +116,101 @@ export interface NotificationAgentOutput {
  * так как ему нужны все данные для сборки финального отчёта.
  */
 export class NotificationAgent extends AgentBase {
+  /** Ошибка нарушения инвариантов — блокирует выпуск отчёта. */
+  private static InvariantError = class extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'InvariantError';
+    }
+  };
+
+  /**
+    * Программная валидация инвариантов ДО генерации файлов.
+    * При нарушении — бросает InvariantError, файлы НЕ записываются.
+    */
+   private validateInvariantGate(
+     data: DataAgentOutput,
+     analysis: AnalysisAgentOutput,
+   ): void {
+      const INVARIANT_TOLERANCE = 1;
+      const INVARIANT_WARN_THRESHOLD = 0.01;
+      const fr = analysis.financialReconciliation;
+
+      if (!fr) {
+        console.warn('[INVARIANT-GATE] financialReconciliation отсутствует — пропускаю');
+        return;
+      }
+
+      // DEBUG: вывести все поля fr для диагностики
+      console.log(
+        '[INVARIANT-GATE] fr={ ' +
+          'totalMarketValue=' + fr.totalMarketValue +
+          ' totalUnrealizedPnL=' + fr.totalUnrealizedPnL +
+          ' realizedPnL=' + fr.realizedPnL +
+          ' totalPayouts=' + fr.totalPayouts +
+          ' netInvestedCapital=' + fr.netInvestedCapital +
+          ' }',
+      );
+
+      // Wire totalPayouts from book
+     if (data.historicalTrades.totalPayouts !== undefined) {
+       fr.totalPayouts = data.historicalTrades.totalPayouts;
+     }
+
+      // Fix A: realizedPnL не прочитано (undefined)
+      if (data.historicalTrades.tradesCount > 0) {
+        if (fr.realizedPnL === undefined) {
+          throw new NotificationAgent.InvariantError(
+            'realizedPnL undefined — ярлык «Результат без учёта выплат» не смэтчен. ' +
+              'Проверьте нормализацию Ё→Е. tradesCount=' +
+              data.historicalTrades.tradesCount,
+          );
+        }
+        // realizedPnL может быть 0 — это корректно, когда C12 ≈ unrealizedPnL
+        // Старый check "realizedPnL=0 при trades>0" убран: unrealizedPnL теперь читается из QUIK
+      }
+
+     // Check: marketValue = investedNet + unrealized + realized + payouts
+     const {
+       totalMarketValue: mrktVal,
+       totalUnrealizedPnL: unrealized,
+       realizedPnL: realized,
+       totalPayouts: payouts,
+     } = fr;
+
+     const expectedMrkt =
+       data.investedFunds.totalNet + unrealized + realized + payouts;
+     const mrktDiff = Math.abs(mrktVal - expectedMrkt);
+
+     if (mrktDiff > INVARIANT_TOLERANCE) {
+       throw new NotificationAgent.InvariantError(
+         'Инвариант нарушен: marketValue=' +
+           mrktVal.toFixed(2) + '₽ ≠ investedNet(' +
+           data.investedFunds.totalNet.toFixed(2) + ') + unrealized(' +
+           (unrealized ?? 0).toFixed(2) + ') + realized(' +
+           realized.toFixed(2) + ') + payouts(' +
+           (payouts ?? 0).toFixed(2) + ') = ' +
+           expectedMrkt.toFixed(2) + '₽, разница=' +
+           mrktDiff.toFixed(2) + '₽',
+       );
+     } else if (mrktDiff >= INVARIANT_WARN_THRESHOLD) {
+       console.warn(
+         '[INVARIANT] Warning: разница=' +
+           mrktDiff.toFixed(2) + '₽ (marketValue=' +
+           mrktVal.toFixed(2) + '₽, expected=' +
+           expectedMrkt.toFixed(2) + '₽)',
+       );
+     }
+
+     console.log(
+       '[INVARIANT-GATE] OK: mrkt=' + mrktVal.toFixed(2) +
+       ' invested=' + data.investedFunds.totalNet.toFixed(2) +
+       ' unrealized=' + (unrealized ?? 0).toFixed(2) +
+       ' realized=' + realized.toFixed(2) +
+       ' payouts=' + (payouts ?? 0).toFixed(2),
+     );
+   }
+
   private htmlPath: string;
   private mdPath: string;
   private feedbackStats?: {
@@ -161,6 +256,9 @@ export class NotificationAgent extends AgentBase {
 
     // Сохраняем статистику для использования в buildRecommendationsWithFeedback
     this.feedbackStats = feedbackStats;
+
+    // ── ГЕЙТ: валидация инвариантов ДО генерации любых файлов ──
+    this.validateInvariantGate(data, analysis);
 
     console.log(
       '[NotificationAgent] Starting buildHtmlReport with scenario=' +
@@ -251,6 +349,10 @@ export class NotificationAgent extends AgentBase {
     scenario?: ScenarioAgentOutput,
     strategist?: StrategistAgentOutput,
   ): string {
+    console.log(
+      '[NOTIFICATION] analysis.financialReconciliation=' +
+        JSON.stringify(analysis.financialReconciliation),
+    );
     // Преобразуем quotes в StockQuote[]
     const stockQuotes: StockQuote[] = Object.entries(quotes).map(
       ([ticker, q]) => ({
@@ -290,6 +392,212 @@ export class NotificationAgent extends AgentBase {
         'Балансовая стоимость как замена не используется.</div>'
       : '';
     const aiBoxHtml = this.buildAiBoxHtml(analysis, ai, strategist, quotes);
+
+    // ─── Программная валидация инвариантов (жёсткий гейт) ───
+    // Формула: marketValue = investedNet + unrealized + realized + payouts
+    // payouts = dividends_net − commissions (СТРОГО из книги, БЕЗ NKD)
+    // Tolerance:
+    //   0.01–1 ₽   → warning в лог, не блокируем
+    //   > 1 ₽      →InvariantError (блокирует отчёт)
+    const INVARIANT_TOLERANCE = 1;
+    const INVARIANT_WARN_THRESHOLD = 0.01;
+
+    try {
+      const fr = analysis.financialReconciliation;
+      console.log(
+        '[INVARIANT-GATE] fr.realizedPnL=' + fr?.realizedPnL +
+        ' fr.totalUnrealizedPnL=' + fr?.totalUnrealizedPnL +
+        ' fr.totalMarketValue=' + fr?.totalMarketValue +
+        ' fr.totalPayouts=' + fr?.totalPayouts +
+        ' tradesCount=' + data.historicalTrades.tradesCount,
+      );
+      if (fr) {
+        // Wire totalPayouts from book (Fix B)
+        if (data.historicalTrades.totalPayouts !== undefined) {
+          fr.totalPayouts = data.historicalTrades.totalPayouts;
+        }
+        // Fix A: realizedPnL не прочитано или равно 0 при наличии сделок
+        if (data.historicalTrades.tradesCount > 0) {
+          if (fr.realizedPnL === undefined) {
+            throw new NotificationAgent.InvariantError(
+              'realizedPnL undefined — ярлык «Результат без учёта выплат» не смэтчен. ' +
+                'Проверьте нормализацию Ё→Е. tradesCount=' +
+                data.historicalTrades.tradesCount,
+            );
+          }
+          // realizedPnL может быть 0 — это корректно, когда C12 ≈ unrealizedPnL
+          // Старый check "realizedPnL=0 при trades>0" убран: unrealizedPnL теперь читается из QUIK
+        }
+        // Check 1: Чистый итог (C11) = totalVal − investedNet
+        const expectedNetProfit = totalVal - data.investedFunds.totalNet;
+        const netDiff = Math.abs(totalNetProfitRub - expectedNetProfit);
+        if (netDiff > INVARIANT_TOLERANCE) {
+          throw new NotificationAgent.InvariantError(
+            'Чистый итог (C11) расхождение: ' +
+              'факт=' +
+              totalNetProfitRub.toFixed(2) +
+              '₽, ' +
+              'ожидалось=' +
+              expectedNetProfit.toFixed(2) +
+              '₽, ' +
+              'разница=' +
+              netDiff.toFixed(2) +
+              '₽',
+          );
+        } else if (netDiff >= INVARIANT_WARN_THRESHOLD) {
+          console.warn(
+            '[INVARIANT] C11 warning: факт=' +
+              totalNetProfitRub.toFixed(2) +
+              '₽, ожидалось=' +
+              expectedNetProfit.toFixed(2) +
+              '₽, разница=' +
+              netDiff.toFixed(2) +
+              '₽',
+          );
+        }
+
+        const {
+          totalMarketValue: mrktVal,
+          totalUnrealizedPnL: unrealized,
+          realizedPnL: realized,
+          totalPayouts: payouts,
+        } = fr;
+
+        // Check 2: cross-check aggregate unrealized vs Итог QUIK
+        const quikTotalUnrealized =
+          data.historicalTrades.totalUnrealizedPnL ?? 0;
+        const quikTotalMarketValue =
+          data.historicalTrades.totalMarketValue ?? 0;
+        if (quikTotalMarketValue > 0) {
+          const unrealizedDiff = Math.abs(unrealized - quikTotalUnrealized);
+          if (unrealizedDiff > INVARIANT_TOLERANCE) {
+            console.warn(
+              '[INVARIANT] Unrealized aggregate=' +
+                unrealized.toFixed(2) +
+                '₽ ≠ Итог QUIK=' +
+                quikTotalUnrealized.toFixed(2) +
+                '₽, разница=' +
+                unrealizedDiff.toFixed(2) +
+                '₽',
+            );
+          } else if (unrealizedDiff >= INVARIANT_WARN_THRESHOLD) {
+            console.warn(
+              '[INVARIANT] Unrealized warning: aggregate=' +
+                unrealized.toFixed(2) +
+                '₽, Итог QUIK=' +
+                quikTotalUnrealized.toFixed(2) +
+                '₽, разница=' +
+                unrealizedDiff.toFixed(2) +
+                '₽',
+            );
+          }
+
+          const mrktDiff = Math.abs(mrktVal - quikTotalMarketValue);
+          if (mrktDiff > INVARIANT_TOLERANCE) {
+            throw new NotificationAgent.InvariantError(
+              'Рыночная стоимость расхождение с Итого QUIK: ' +
+                'факт=' +
+                mrktVal.toFixed(2) +
+                '₽, ' +
+                'Итого QUIK=' +
+                quikTotalMarketValue.toFixed(2) +
+                '₽, ' +
+                'разница=' +
+                mrktDiff.toFixed(2) +
+                '₽. ' +
+                'Формула: invested(' +
+                data.investedFunds.totalNet.toFixed(2) +
+                ') + unrealized(' +
+                unrealized.toFixed(2) +
+                ') + realized(' +
+                realized.toFixed(2) +
+                ') + payouts(' +
+                payouts.toFixed(2) +
+                ') = ' +
+                (data.investedFunds.totalNet + unrealized + realized + payouts).toFixed(2) +
+                '₽',
+            );
+          } else if (mrktDiff >= INVARIANT_WARN_THRESHOLD) {
+            console.warn(
+              '[INVARIANT] MarketValue warning: факт=' +
+                mrktVal.toFixed(2) +
+                '₽, Итого QUIK=' +
+                quikTotalMarketValue.toFixed(2) +
+                '₽, разница=' +
+                mrktDiff.toFixed(2) +
+                '₽',
+            );
+          }
+        }
+
+        // Check 3: формула инварианта
+        const expectedMrkt =
+          data.investedFunds.totalNet + unrealized + realized + payouts;
+        const mrktDiff2 = Math.abs(mrktVal - expectedMrkt);
+        if (mrktDiff2 > INVARIANT_TOLERANCE) {
+          throw new NotificationAgent.InvariantError(
+            'Инвариант расхождение: ' +
+              'рыночная=' +
+              mrktVal.toFixed(2) +
+              '₽, ' +
+              'ожидалось=' +
+              expectedMrkt.toFixed(2) +
+              '₽, ' +
+              'разница=' +
+              mrktDiff2.toFixed(2) +
+              '₽. ' +
+              'Компоненты: invested=' +
+              data.investedFunds.totalNet.toFixed(2) +
+              '₽ + unrealized=' +
+              unrealized.toFixed(2) +
+              '₽ + realized=' +
+              realized.toFixed(2) +
+              '₽ + payouts=' +
+              payouts.toFixed(2) +
+              '₽',
+          );
+        } else if (mrktDiff2 >= INVARIANT_WARN_THRESHOLD) {
+          console.warn(
+            '[INVARIANT] Инвариант warning: рыночная=' +
+              mrktVal.toFixed(2) +
+              '₽, ожидалось=' +
+              expectedMrkt.toFixed(2) +
+              '₽, разница=' +
+              mrktDiff2.toFixed(2) +
+              '₽',
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof NotificationAgent.InvariantError) {
+        // isSnapshotDesync — только QUIK "Итого" рассинхрон (не проброшен)
+        const isSnapshotDesync =
+          err.message.includes('Итого QUIK') ||
+          err.message.includes('Итог QUIK');
+        return (
+          "<!DOCTYPE html><html><head><meta charset='utf-8'>" +
+          "<style>body{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:24px;}</style>" +
+          '</head><body>' +
+          "<div style='margin-bottom:16px;padding:14px;border:2px solid #ff4444;" +
+          "border-radius:8px;background:rgba(255,68,68,0.06);color:#ff6b6b;font-size:13px;'>" +
+          '<div style="font-weight:bold;margin-bottom:6px;font-size:15px;">' +
+          '🚫 Отчёт не сформирован: нарушение инвариантов портфеля</div>' +
+          '<div style="margin-bottom:8px;">' +
+          (isSnapshotDesync
+            ? 'Рыночная стоимость из портфеля не совпадает с Итого QUIK — ' +
+              'пересоберите формулы в книге (F9) и запустите заново.'
+            : 'Математическая проверка не пройдена — ' +
+              'данные не проброшены из книги или формула инварианта нарушена.') +
+          '</div>' +
+          '<div style="background:#1a1a2e;padding:8px 12px;border-radius:4px;font-family:monospace;font-size:12px;margin-top:6px;">' +
+          this.escapeHtml(err.message) +
+          '</div>' +
+          '</div>' +
+          '</body></html>'
+        );
+      }
+      throw err;
+    }
 
     const reportBuilder = DashboardReportBuilder.fromOrdersAndAssets(
       orders,
@@ -1310,7 +1618,7 @@ export class NotificationAgent extends AgentBase {
         (rec as { rangePosition?: number | null }).rangePosition
         ?? quoteData?.rangePosition
         ?? null;
-      const entrySignal =
+      const excelEntrySignal =
         (rec as { entrySignal?: string | null }).entrySignal
         ?? quoteData?.entrySignal
         ?? null;
@@ -1323,25 +1631,77 @@ export class NotificationAgent extends AgentBase {
         ?? quoteData?.ratingVolume
         ?? null;
 
+      // B24: вычисляем rangePosition из min/max/current если не задан явно
+      let computedRangePosition: number | null = rangePosition;
+      if (computedRangePosition == null || computedRangePosition <= 0) {
+        const cp = quoteData?.currentPrice ?? null;
+        if (
+          minPrice != null &&
+          maxPrice != null &&
+          cp != null &&
+          minPrice !== maxPrice
+        ) {
+          const computed = ((cp - minPrice) / (maxPrice - minPrice)) * 100;
+          if (computed > 0 && computed <= 100) {
+            computedRangePosition = computed;
+          } else if (computed <= 0) {
+            computedRangePosition = 0;
+          }
+        }
+      }
+
+      // B24: вычисляем entrySignal на основе rangePosition + ratingVolume
+      let computedEntrySignal: string | null = null;
+      const cpForSignal = quoteData?.currentPrice ?? null;
       if (
-        minPrice != null ||
-        maxPrice != null ||
-        ratingTotal != null ||
-        ratingDynamic != null ||
-        ratingVolume != null ||
-        rangePosition != null ||
-        entrySignal != null
+        cpForSignal != null &&
+        cpForSignal > 0 &&
+        minPrice != null &&
+        maxPrice != null &&
+        minPrice !== maxPrice
       ) {
-        html +=
-          '<div style="margin-bottom: 14px; padding: 12px 14px; background: rgba(139,148,158,0.04); border: 1px solid rgba(139,148,158,0.12); border-radius: 7px;">\n';
-        html +=
-          '<div style="color: #58a6ff; font-weight: 600; font-size: 12px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px;">📋 Данные Excel</div>\n';
-        html +=
-          '<div style="color: #c9d1d9; font-size: 13px; line-height: 1.65;">';
+        const rp = computedRangePosition ?? 0;
+        if (ratingVolume != null && ratingVolume > 25) {
+          computedEntrySignal = 'Низкий объем';
+        } else if (rp > 80) {
+          computedEntrySignal = 'Перегрето (пик)';
+        } else if (rp <= 35) {
+          computedEntrySignal = 'Выгодная зона';
+        } else {
+          computedEntrySignal = 'Нейтрально';
+        }
+      }
+
+      // B24: позиция в диапазоне — детерминированный рендер
+      const minEqMax =
+        minPrice != null && maxPrice != null && minPrice === maxPrice;
+      const rangePositionHtml = (() => {
+        if (computedRangePosition == null || computedRangePosition <= 0) {
+          if (minPrice != null && maxPrice != null && minEqMax) {
+            return 'н/д (нет колебаний цены)';
+          }
+          if (computedRangePosition == null || computedRangePosition === 0) {
+            return '<1% (у минимума)';
+          }
+          return null;
+        }
+        return `${computedRangePosition.toFixed(0)}%`;
+      })();
+
+      // B24: проверка согласованности rangePosition + entrySignal
+      const rangePositionSuspicious =
+        computedRangePosition != null &&
+        computedRangePosition > 0 &&
+        computedRangePosition < 5 &&
+        excelEntrySignal &&
+        !excelEntrySignal.toLowerCase().includes('выгодн');
+      const consistencyWarning = rangePositionSuspicious
+        ? ' ⚠️ позиция <35% при сигнале «' +
+          excelEntrySignal +
+          '» — возможно, данные из другой колонки'
+        : '';
 
         // B25: рейтинги — ранги (места) среди эмитентов таблицы.
-        // Формат: «N из {count}», где N = место, count = число эмитентов.
-        // Когда база недоступна — рейтинг «н/д».
         let ratingBaseCount: number | null = null;
         if (quotes) {
           const firstQuote = Object.values(quotes)[0];
@@ -1352,36 +1712,22 @@ export class NotificationAgent extends AgentBase {
             ? ` из ${ratingBaseCount}`
             : '';
 
-        // B24: позиция в диапазоне — детерминированный рендер
-        const minEqMax =
-          minPrice != null && maxPrice != null && minPrice === maxPrice;
-        const rangePositionHtml = (() => {
-          if (rangePosition == null || rangePosition <= 0) {
-            if (minPrice != null && maxPrice != null && minEqMax) {
-              return 'н/д (нет колебаний цены)';
-            }
-            if (rangePosition == null || rangePosition === 0) {
-              return '<1% (у минимума)';
-            }
-            return null;
-          }
-          return `${rangePosition.toFixed(0)}%`;
-        })();
-
-        // B24: проверка согласованности rangePosition + entrySignal
-        // Если позиция 0-1%, но сигнал ≠ "Выгодная зона" → данные из другой колонки
-        const SIGNAL_GOOD = 'выгодн';
-        const rangePositionSuspicious =
-          rangePosition != null &&
-          rangePosition > 0 &&
-          rangePosition < 5 &&
-          entrySignal &&
-          !entrySignal.toLowerCase().includes(SIGNAL_GOOD);
-        const consistencyWarning = rangePositionSuspicious
-          ? ' ⚠️ позиция <5% при сигнале «' +
-            entrySignal +
-            '» — возможно, данные из другой колонки'
-          : '';
+        if (
+          minPrice != null ||
+          maxPrice != null ||
+          ratingTotal != null ||
+          ratingDynamic != null ||
+          ratingVolume != null ||
+          computedRangePosition != null ||
+          computedEntrySignal != null ||
+          excelEntrySignal != null
+        ) {
+          html +=
+            '<div style="margin-bottom: 14px; padding: 12px 14px; background: rgba(139,148,158,0.04); border: 1px solid rgba(139,148,158,0.12); border-radius: 7px;">\n';
+          html +=
+            '<div style="color: #58a6ff; font-weight: 600; font-size: 12px; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px;">📋 Данные Excel</div>\n';
+          html +=
+            '<div style="color: #c9d1d9; font-size: 13px; line-height: 1.65;">';
 
         const parts: string[] = [];
         if (minPrice != null && maxPrice != null) {
@@ -1406,14 +1752,22 @@ export class NotificationAgent extends AgentBase {
         } else {
           parts.push('Рейтинг: н/д (база недоступна)');
         }
-        if (entrySignal) {
-          const signalColor = entrySignal.toLowerCase().includes('выгодн')
+        // B24: используем computedEntrySignal, добавляем «Excel-сигнал» если отличается
+        // Когда computedEntrySignal=null (currentPrice=0 или min==max) — не показываем Excel
+        const displayEntrySignal = computedEntrySignal
+          ? excelEntrySignal && excelEntrySignal !== computedEntrySignal
+            ? computedEntrySignal + ' (Excel-сигнал)'
+            : computedEntrySignal
+          : null;
+
+        if (displayEntrySignal) {
+          const signalColor = displayEntrySignal.toLowerCase().includes('выгодн')
             ? '#56d364'
-            : entrySignal.toLowerCase().includes('нейтрал')
+            : displayEntrySignal.toLowerCase().includes('нейтрал')
               ? '#ffd166'
               : '#c9d1d9';
           parts.push(
-            `<span style="color: ${signalColor}; font-weight: 600;">Сигнал входа: ${entrySignal}</span>`,
+            `<span style="color: ${signalColor}; font-weight: 600;">Сигнал входа: ${displayEntrySignal}</span>`,
           );
         }
 
@@ -1567,11 +1921,31 @@ export class NotificationAgent extends AgentBase {
     for (const [ticker, q] of entries) {
       const minPrice = q.minPrice ?? null;
       const maxPrice = q.maxPrice ?? null;
+      const currentPrice = q.currentPrice ?? null;
       const ratingTotal = q.ratingTotal ?? null;
-      const rangePosition = q.rangePosition ?? null;
-      const entrySignal = q.entrySignal ?? null;
+      const explicitRangePosition = q.rangePosition ?? null;
+      const excelEntrySignal = q.entrySignal ?? null;
       const ratingDynamic = q.ratingDynamic ?? null;
       const ratingVolume = q.ratingVolume ?? null;
+
+      // B24: вычисляем rangePosition из min/max/current если не задан явно
+      let rangePosition: number | null = explicitRangePosition;
+      if (rangePosition == null || rangePosition <= 0) {
+        if (
+          minPrice != null &&
+          maxPrice != null &&
+          currentPrice != null &&
+          minPrice !== maxPrice
+        ) {
+          const computed =
+            ((currentPrice - minPrice) / (maxPrice - minPrice)) * 100;
+          if (computed > 0 && computed <= 100) {
+            rangePosition = computed;
+          } else if (computed <= 0) {
+            rangePosition = 0;
+          }
+        }
+      }
 
       // B24: позиция в диапазоне — детерминированный рендер
       const minEqMax =
@@ -1589,16 +1963,37 @@ export class NotificationAgent extends AgentBase {
         return `${rangePosition.toFixed(0)}%`;
       })();
 
+      // B24: вычисляем entrySignal на основе rangePosition + ratingVolume
+      let computedEntrySignal: string | null = null;
+      if (
+        currentPrice != null &&
+        currentPrice > 0 &&
+        minPrice != null &&
+        maxPrice != null &&
+        minPrice !== maxPrice
+      ) {
+        const rp = rangePosition ?? 0;
+        if (ratingVolume != null && ratingVolume > 25) {
+          computedEntrySignal = 'Низкий объем';
+        } else if (rp > 80) {
+          computedEntrySignal = 'Перегрето (пик)';
+        } else if (rp <= 35) {
+          computedEntrySignal = 'Выгодная зона';
+        } else {
+          computedEntrySignal = 'Нейтрально';
+        }
+      }
+
       // B24: проверка согласованности rangePosition + entrySignal
       const rangePositionSuspicious =
         rangePosition != null &&
         rangePosition > 0 &&
-        rangePosition < 5 &&
-        entrySignal &&
-        !entrySignal.toLowerCase().includes('выгодн');
+        rangePosition < 35 &&
+        excelEntrySignal &&
+        !excelEntrySignal.toLowerCase().includes('выгодн');
       const consistencyWarning = rangePositionSuspicious
-        ? ' ⚠️ позиция <5% при сигнале «' +
-          entrySignal +
+        ? ' ⚠️ позиция <35% при сигнале «' +
+          excelEntrySignal +
           '» — возможно, данные из другой колонки'
         : '';
 
@@ -1625,14 +2020,22 @@ export class NotificationAgent extends AgentBase {
       } else {
         parts.push('Рейтинг: н/д (база недоступна)');
       }
-      if (entrySignal) {
-        const signalColor = entrySignal.toLowerCase().includes('выгодн')
+      // B24: используем computedEntrySignal, добавляем «Excel-сигнал» если отличается
+      // Когда computedEntrySignal=null (currentPrice=0 или min==max) — не показываем Excel
+      const displayEntrySignal = computedEntrySignal
+        ? excelEntrySignal && excelEntrySignal !== computedEntrySignal
+          ? computedEntrySignal + ' (Excel-сигнал)'
+          : computedEntrySignal
+        : null;
+
+      if (displayEntrySignal) {
+        const signalColor = displayEntrySignal.toLowerCase().includes('выгодн')
           ? '#56d364'
-          : entrySignal.toLowerCase().includes('нейтрал')
+          : displayEntrySignal.toLowerCase().includes('нейтрал')
             ? '#ffd166'
             : '#c9d1d9';
         parts.push(
-          `<span style="color: ${signalColor}; font-weight: 600;">Сигнал входа: ${entrySignal}</span>`,
+          `<span style="color: ${signalColor}; font-weight: 600;">Сигнал входа: ${displayEntrySignal}</span>`,
         );
       }
 

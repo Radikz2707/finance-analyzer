@@ -60,7 +60,7 @@ export function mergeIssQuotes<T extends MergeableQuote>(
       shortName: existing?.shortName ?? ticker,
       currentPrice: issQuote.last,
       dailyDynamicsPercent:
-        issQuote.changePct ?? existing?.dailyDynamicsPercent ?? 0,
+        issQuote.changePct ?? existing?.dailyDynamicsPercent ?? NaN,
       volumeTodayRub: issQuote.turnover ?? existing?.volumeTodayRub,
       source: 'MOEX ISS',
       asOf: issQuote.asOf,

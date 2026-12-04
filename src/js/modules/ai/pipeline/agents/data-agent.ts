@@ -205,9 +205,13 @@ export interface HistoricalTradesData {
   totalSalesSum: number;
   totalWithdrawalsSum: number;
   totalDepositsSum: number;
+  totalUnrealizedPnL: number;
+  realizedPnL: number;
   profitC10: number;
   profitC11: number;
   totalHistoricalCommission: number;
+  /** C10 — рыночная стоимость активов из сводки */
+  marketValue: number;
   averageMonthlyDeposit: number;
   anomalousDepositsTotal: number;
   currentMonthDeposits: number;
@@ -216,6 +220,10 @@ export interface HistoricalTradesData {
   lastYearDeposits: number;
   /** Все взносы с датами для расчёта XIRR */
   allDeposits: Array<{ value: number; date: Date }>;
+  /** Рыночная стоимость портфеля (сумма рыночных стоимостей всех позиций + кэш) */
+  totalMarketValue?: number;
+  /** Выплаты: реинвест + комиссии (201 835,33) — СТРОГО из книги, БЕЗ NKD */
+  totalPayouts?: number;
 }
 
 /**
@@ -271,12 +279,17 @@ export interface DataAgentOutput {
    * Содержит предупреждения и рекомендации по управлению рисками ликвидности.
    */
   liquidityAnalysis?: LiquidityAnalysis;
-  /**
-   * Предупреждения о невозможности нормализовать цены (например,
-   * облигация без номинала и без ориентира MOEX). Выводятся в отчёте.
-   */
-  priceWarnings?: string[];
-  /**
+   /**
+    * Предупреждения о невозможности нормализовать цены (например,
+    * облигация без номинала и без ориентира MOEX). Выводятся в отчёте.
+    */
+   priceWarnings?: string[];
+   /**
+    * Provenance входного Excel-файла: имя файла и время последнего изменения.
+    * Используется для идентификации версии данных в отчёте.
+    */
+   excelProvenance?: { fileName: string; mtime: string } | null;
+   /**
    * XIRR — годовая доходность портфеля по потоку денежных средств.
    * Рассчитывается из allDeposits + totalWithdrawals + marketValue + cash.
    */
@@ -337,14 +350,14 @@ export class DataAgent extends AgentBase {
       } else if (runResult.gateDecision === 'stop') {
         this.log.error(
           '[DataAgent] ✗ PIPELINE STOP: gateDecision=stop, ' +
-          `qualityScore=${runResult.qualityReport?.averageQualityScore ?? 'N/A'}%`,
+          `qualityScore=${runResult.gateDecision === 'stop' ? runResult.qualityReport?.averageQualityScore ?? 'N/A' : 'N/A'}%`,
         );
         throw new Error(
-          `Orchestrator gate: stop (qualityScore=${runResult.qualityReport?.averageQualityScore ?? 0}%)`,
+          `Orchestrator gate: stop (qualityScore=${runResult.gateDecision === 'stop' ? runResult.qualityReport?.averageQualityScore ?? 0 : 0}%)`,
         );
       } else if (runResult.gateDecision === 'degrade') {
         this.log.warn(
-          `[DataAgent] ⚠ DEGRADE: qualityScore=${runResult.qualityReport?.averageQualityScore ?? 'N/A'}%`,
+          `[DataAgent] ⚠ DEGRADE: qualityScore=${runResult.gateDecision === 'degrade' ? runResult.qualityReport?.averageQualityScore ?? 'N/A' : 'N/A'}%`,
         );
       } else {
         // pass — продолжаем
@@ -376,6 +389,13 @@ export class DataAgent extends AgentBase {
 
     // Шаг 3: Макро-цели
     const macroGoals = await this.parser.parseMacroGoals();
+
+    // Кэшируем суммарный нереализованный PnL: читаем ИЗ КНИГИ, а не вычисляем
+    const unrealizedFromBook = await this.parser.parseUnrealizedPnLFromBook();
+    this.parser.cachedTotalUnrealizedPnL = unrealizedFromBook;
+    this.log.info(
+      `[DataAgent] unrealizedFromBook=${unrealizedFromBook} cachedTotalUnrealizedPnL=${this.parser.cachedTotalUnrealizedPnL}`,
+    );
 
     // Шаг 2.7: Рыночные данные по облигациям (лист «Облигации» A:M)
     const bondMarketData = await this.parser.parseBondsSheet();
@@ -831,6 +851,8 @@ export class DataAgent extends AgentBase {
 
     // Шаг 7: Исторические сделки
     const historicalTrades = await this.parser.parseHistoricalTradesAnalysis();
+    // Кэшируем payouts для валидатора инвариантов
+    this.parser.cachedTotalPayouts = historicalTrades.totalPayouts;
 
     // Шаг 8: Вложенные средства
     const investedFunds = await this.parser.parseInvestedFunds();
@@ -1007,6 +1029,7 @@ export class DataAgent extends AgentBase {
         totalSalesSum: historicalTrades.totalSalesSum,
         totalWithdrawalsSum: historicalTrades.totalWithdrawalsSum || 0,
         totalDepositsSum: historicalTrades.totalDepositsSum || 0,
+        realizedPnL: historicalTrades.realizedPnL,
         profitC10: historicalTrades.profitC10,
         profitC11: historicalTrades.profitC11,
         totalHistoricalCommission: historicalTrades.totalHistoricalCommission,
@@ -1017,7 +1040,11 @@ export class DataAgent extends AgentBase {
         currentYearDeposits: historicalTrades.currentYearDeposits || 0,
         lastYearDeposits: historicalTrades.lastYearDeposits || 0,
         allDeposits: historicalTrades.allDeposits || [],
-      },
+      totalMarketValue: this.parser.cachedTotalMarketValue,
+      totalUnrealizedPnL: this.parser.cachedTotalUnrealizedPnL,
+      totalPayouts: this.parser.cachedTotalPayouts,
+      marketValue: historicalTrades.marketValue,
+    },
       investedFunds: {
         totalNet: investedFunds.totalNet,
         totalPurchases: historicalTrades.totalPurchasesSum,
@@ -1040,6 +1067,7 @@ export class DataAgent extends AgentBase {
       bondMarketData,
       liquidityAnalysis,
       priceWarnings,
+       excelProvenance: await this.buildExcelProvenance(),
       xirr: {
         rate: null,
         reason: 'не рассчитан',
@@ -1047,6 +1075,11 @@ export class DataAgent extends AgentBase {
         npv: 0,
       },
     };
+    console.log(
+      '[DATA-AGENT] historicalTrades.profitC10=' + historicalTrades.profitC10 +
+      ' cachedTotalPayouts=' + this.parser.cachedTotalPayouts +
+      ' cachedTotalUnrealizedPnL=' + this.parser.cachedTotalUnrealizedPnL,
+    );
 
     // ─── XIRR: расчёт годовой доходности ───
     try {
@@ -1110,5 +1143,28 @@ export class DataAgent extends AgentBase {
     this.parser.cleanup();
 
     return output;
+  }
+
+  /**
+   * B25: Provenance входного Excel-файла.
+   * Возвращает имя файла и время последнего изменения.
+   * Возвращает null если файл не найден или ошибка доступа.
+   */
+  private async buildExcelProvenance(): Promise<{ fileName: string; mtime: string } | null> {
+    try {
+      const filePath = process.env.EXCEL_FILE_PATH;
+      if (!filePath) return null;
+      const fs = await import('node:fs');
+      const pathMod = await import('node:path');
+      if (!fs.existsSync(filePath)) return null;
+      const stat = fs.statSync(filePath);
+      return {
+        fileName: pathMod.basename(filePath),
+        mtime: stat.mtime.toISOString(),
+      };
+    } catch {
+      // Файл не найден, нет прав, или тестовая среда — возвращаем null
+      return null;
+    }
   }
 }

@@ -117,6 +117,20 @@ export interface AnalysisAgentOutput {
   priceAlerts: PipelinePriceAlert[];
   /** Форматированные алерты для Markdown */
   priceAlertsMd: string;
+  /** Финансовая сверка: marketValue = investedNet + unrealized + realized + payouts (БЕЗ taxes, БЕЗ NKD) */
+  financialReconciliation?: {
+    totalMarketValue: number;
+    totalUnrealizedPnL: number;
+    realizedPnL: number;
+    totalPayouts: number; // Выплаты: реинвест + комиссии (201 835,33) — СТРОГО из книги, БЕЗ NKD
+    totalDividends: number;
+    totalCommissions: number;
+    totalTaxes: number;
+    totalDeposits: number;
+    totalWithdrawals: number;
+    netInvestedCapital: number;
+    formula: string;
+  };
 }
 
 // ──────────────────────────────────────────────
@@ -234,6 +248,27 @@ export class AnalysisAgent extends AgentBase {
     );
     const priceAlertsMd = alertsModule.formatAlertsMarkdown(priceAlerts);
 
+    // Шаг 5: Financial reconciliation — собираем данные для валидатора инвариантов
+    // Note: totalDeposits/totalWithdrawals/totalCommissions/totalTaxes заполняются
+    // в ai-client.ts из historicalTrades. Здесь — только то, что есть в income.
+    // totalMarketValue берём ИЗ КНИГИ (C10 сводки), а не из ликвидационной базы
+    const totalMarketValue = input.historicalTrades.totalMarketValue ?? totalLiq;
+    // totalUnrealizedPnL берём ИЗ КНИГИ (источник данных-agent), а не вычисляем
+    const totalUnrealizedPnL = input.historicalTrades.totalUnrealizedPnL ?? 0;
+    const financialReconciliation = {
+      totalMarketValue,
+      totalUnrealizedPnL,
+      realizedPnL: 0, // заполняется в ai-client.ts из historicalTrades
+      totalPayouts: 0, // Выплаты: реинвест + комиссии — СТРОГО из книги, БЕЗ NKD
+      totalDividends: income.totalDivsNet,
+      totalCommissions: 0, // заполняется в ai-client.ts
+      totalTaxes: 0, // заполняется в ai-client.ts
+      totalDeposits: 0, // заполняется в ai-client.ts
+      totalWithdrawals: 0, // заполняется в ai-client.ts
+      netInvestedCapital: 0, // заполняется в ai-client.ts
+      formula: 'marketValue = investedNet + unrealizedPnL + realizedPnL + payouts (БЕЗ NKD, БЕЗ taxes)',
+    };
+
     console.log(
       '[AnalysisAgent] ✅ Анализ завершён: ' +
         `${portfolioAnalysis.assetsAnalysis.length} активов, ` +
@@ -247,6 +282,7 @@ export class AnalysisAgent extends AgentBase {
       income,
       priceAlerts: priceAlerts as unknown as PipelinePriceAlert[],
       priceAlertsMd,
+      financialReconciliation,
     };
   }
 
@@ -287,13 +323,14 @@ export class AnalysisAgent extends AgentBase {
         errors: [],
       },
       income: {
-        stocks: [],
         totalNkd: 0,
         totalDivs: 0,
         totalDivsNet: 0,
+        stocks: [],
       },
       priceAlerts: [],
       priceAlertsMd: '',
+      financialReconciliation: undefined,
     };
   }
 }

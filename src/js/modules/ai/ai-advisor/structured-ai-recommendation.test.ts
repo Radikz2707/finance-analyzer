@@ -1021,6 +1021,7 @@ describe('StructuredAIRecommendation', () => {
         quantity: 10,
         currentPrice: 1000,
         balanceValue: 10000,
+        analysisStatus: 'SUCCESS',
         yieldAnalysis: {
           currentYield: 12.5,
           ytm: 13.1,

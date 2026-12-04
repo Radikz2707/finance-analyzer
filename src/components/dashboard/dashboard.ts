@@ -50,6 +50,8 @@ export interface DashboardKpiData {
   };
   /** Суммарный НКД по облигациям из расчётных данных */
   totalNkd?: number;
+  /** B25: Provenance входного Excel-файла (имя + mtime) */
+  excelProvenance?: { fileName: string; mtime: string };
 }
 
 /**
@@ -127,6 +129,8 @@ export interface DashboardReportData {
   totalDeposits?: number;
   /** Суммарный НКД по облигациям из расчётных данных */
   totalNkd?: number;
+  /** B25: Provenance входного Excel-файла */
+  excelProvenance?: { fileName: string; mtime: string };
 }
 
 export class DashboardReportBuilder {
@@ -163,6 +167,7 @@ export class DashboardReportBuilder {
       lowLiquidityNote = '',
       topGainers,
       topLosers,
+      excelProvenance,
       fundsGridHtml,
       marketValueWarningHtml = '',
       xirr,
@@ -510,6 +515,10 @@ export class DashboardReportBuilder {
       ' | finance-analyzer v2.1.0' +
       ' | build: ' +
       buildId +
+      (excelProvenance
+        ? ' | данные: ' + excelProvenance.fileName.replace(/</g, '&lt;').replace(/>/g, '&gt;') +
+          ' (изм. ' + new Date(excelProvenance.mtime).toLocaleString('ru-RU') + ')'
+        : '') +
       '</div>' +
       '</div>' +
       '</body>' +
@@ -548,6 +557,7 @@ export class DashboardReportBuilder {
     quotes?: StockQuote[],
     kpiData?: DashboardKpiData,
     strategySteps?: RebalanceStep[],
+    excelProvenance?: { fileName: string; mtime: string },
   ): DashboardReportBuilder {
     const ordersResult = buildOrdersHtmlAndMd(orders);
     const uiTables = buildAssetsTablesAndBars(assetsAnalysis, strategySteps);
@@ -703,6 +713,7 @@ export class DashboardReportBuilder {
       totalDeposits: kpiData?.totalDeposits || 0,
       xirr: kpiData?.xirr,
       totalNkd: kpiData?.totalNkd,
+      excelProvenance,
     });
   }
 }

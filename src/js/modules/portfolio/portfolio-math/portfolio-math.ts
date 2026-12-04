@@ -231,8 +231,8 @@ export interface PortfolioReportData {
     totalUnrealizedPnL: number;
     /** Реализованный P&L от исторических сделок */
     realizedPnL: number;
-    /** Суммарные купоны */
-    totalCoupons: number;
+    /** Выплаты: реинвест + комиссии (201 835,33) — СТРОГО из книги, БЕЗ NKD */
+    totalPayouts: number;
     /** Суммарные дивиденды */
     totalDividends: number;
     /** Суммарные комиссии */
@@ -714,7 +714,7 @@ export class PortfolioMathModule {
         totalMarketValue: totalLiquidationValue,
         totalUnrealizedPnL,
         realizedPnL: 0, // Заполняется из historicalTrades на уровне AI Client
-        totalCoupons: 0, // Заполняется из данных по облигациям
+        totalPayouts: 0, // Выплаты: реинвест + комиссии — СТРОГО из книги, БЕЗ NKD
         totalDividends: 0, // Заполняется из данных по акциям
         totalCommissions: 0, // Заполняется из historicalTrades
         totalTaxes: 0, // Заполняется из historicalTrades
@@ -722,7 +722,7 @@ export class PortfolioMathModule {
         totalWithdrawals: 0, // Заполняется из investedFunds
         netInvestedCapital: 0, // Заполняется из investedFunds
         formula:
-          'marketValue = netInvestedCapital + unrealizedPnL + realizedPnL + coupons + dividends − commissions − taxes',
+          'marketValue = investedNet + unrealizedPnL + realizedPnL + payouts (БЕЗ NKD, БЕЗ taxes)',
       },
       // ─── P5: Раскрытие allocationBaseValue ───
       allocationBaseValue,

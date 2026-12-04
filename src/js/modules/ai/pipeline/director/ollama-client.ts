@@ -132,9 +132,9 @@ export class OllamaClient {
         options: {
           temperature: this.temperature,
           num_predict: this.maxTokens,
-          // Контекстное окно: 32768 для qwen3.6:35b-a3b (32 ГБ RAM)
-          // Позволяет хранить полную историю чата + данные агентов + контекст
-          num_ctx: 32768,
+          // Контекстное окно: 8192 для qwen3.6:35b-a3b (32 ГБ RAM).
+          // 32768 приводил к OOM (std::bad_alloc) — превышал лимит RAM.
+          num_ctx: 8192,
         },
       }),
     });
@@ -185,8 +185,9 @@ export class OllamaClient {
         options: {
           temperature: this.temperature,
           num_predict: this.maxTokens,
-          // Контекстное окно: 32768 для qwen3.6:35b-a3b (32 ГБ RAM)
-          num_ctx: 32768,
+          // Контекстное окно: 8192 для qwen3.6:35b-a3b (32 ГБ RAM).
+          // 32768 приводил к OOM (std::bad_alloc) — превышал лимит RAM.
+          num_ctx: 8192,
         },
       }),
     });

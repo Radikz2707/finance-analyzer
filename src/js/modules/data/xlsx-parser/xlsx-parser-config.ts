@@ -245,4 +245,96 @@ export const QUIK_COLUMN_EXCLUDE_STOCK_POOL_ALT1 = 'Исключить из stoc
 export const QUIK_COLUMN_EXCLUDE_STOCK_POOL_ALT2 = 'exclude_from_stock_pool';
 export const QUIK_COLUMN_EXCLUDE_STOCK_POOL_ALT3 = 'excludestockpool';
 
-// ─── Константы ──────────────────────────────────────────────────────────────
+// ─── Ключи столбцов для чтения сводки «Отчет по сделкам» ──────────────────
+
+/** Столбец с ярлыками (строка 2-16) в листе «Отчет по сделкам» */
+export const TRADES_SHEET_LABEL_COLUMN = 'B';
+
+/** Столбец со значениями (рядом с ярлыками) в листе «Отчет по сделкам» */
+export const TRADES_SHEET_VALUE_COLUMN = 'C';
+
+/** Диапазон строк для чтения сводки: B2:C16 */
+export const TRADES_SHEET_RANGE_START_ROW = 2;
+export const TRADES_SHEET_RANGE_END_ROW = 16;
+
+// Ключевые слова для поиска ярлыков в столбце B (нормализованные, верхний регистр)
+/** Имя строки сводки: «Количество сделок» */
+export const TRADES_LABEL_TRADE_COUNT = 'КОЛИЧЕСТВО СДЕЛОК';
+
+/** Имя строки сводки: «Купля» */
+export const TRADES_LABEL_PURCHASE = 'КУПЛЯ';
+
+/** Имя строки сводки: «Продажа» */
+export const TRADES_LABEL_SALE = 'ПРОДАЖА';
+
+/** Имя строки сводки: «Комиссия» */
+export const TRADES_LABEL_COMMISSION = 'КОМИССИЯ';
+
+/** Имя строки сводки: «Балансовая стоимость активов» */
+export const TRADES_LABEL_BALANCE_VALUE = 'БАЛАНСОВАЯ СТОИМОСТЬ АКТИВОВ';
+
+/** Имя строки сводки: «Рыночная стоимость активов» */
+export const TRADES_LABEL_MARKET_VALUE = 'РЫНОЧНАЯ СТОИМОСТЬ АКТИВОВ';
+
+/** Имя строки сводки: «Ликвидные средства» */
+export const TRADES_LABEL_FREE_CASH = 'ЛИКВИДНЫЕ СРЕДСТВА';
+
+/** Имя строки сводки: «Выплаты: реинвест + комиссии» */
+export const TRADES_LABEL_PAYOUTS = 'ВЫПЛАТЫ: РЕИНВЕСТ + КОМИССИИ';
+
+/** Имя строки сводки: «Результат без учёта выплат» */
+export const TRADES_LABEL_RESULT_BEFORE_PAYOUT = 'РЕЗУЛЬТАТ БЕЗ УЧЕТА ВЫПЛАТ';
+
+/** Имя строки сводки: «Разница» (C6, справочный оборот, НЕ PnL) */
+export const TRADES_LABEL_DIFFERENCE = 'РАЗНИЦА';
+
+/** Имя строки сводки: «Прибыль/Убыток» (C13, чистый итог) */
+export const TRADES_LABEL_CLEAN_RESULT = 'ПРИБЫЛЬ/УБЫТОК';
+
+/** Имя строки сводки: «Доля результата, % от внесённых» (C15) */
+export const TRADES_LABEL_RESULT_PERCENT = 'ДОЛЯ РЕЗУЛЬТАТА, % ОТ ВНЕСЕННЫХ';
+
+/** Имя строки сводки: «Внесено своих средств» (investedNet) */
+export const TRADES_LABEL_INVESTED_NET = 'ВНЕСЕНО СВОИХ СРЕДСТВ';
+
+/** Имя строки сводки: «Сумма сделок» (C3, справочный оборот) */
+export const TRADES_LABEL_SUM_TRANSACTIONS = 'СУММА СДЕЛОК';
+
+/** Имя строки сводки: «Рост до нуля, %» (C16) */
+export const TRADES_LABEL_GROWTH_TO_ZERO = 'РОСТ ДО НУЛЯ, %';
+
+/** Результат парсинга сводки «Отчет по сделкам» по карте B2:C16 */
+export interface TradesSummary {
+  /** C2 — количество сделок */
+  tradesCount: number;
+  /** C3 — сумма сделок (справочный оборот) */
+  sumTransactions: number;
+  /** C4 — купля (оборот) */
+  purchase: number;
+  /** C5 — продажа (оборот) */
+  sale: number;
+  /** C6 — разница (справочный, НЕ PnL) */
+  difference: number;
+  /** C7 — комиссия */
+  commission: number;
+  /** C8 — балансовая стоимость активов */
+  balanceValue: number;
+  /** C9 — ликвидные средства (кэш) */
+  freeCash: number;
+  /** C10 — рыночная стоимость активов */
+  marketValue: number;
+  /** C11 — выплаты: реинвест + комиссии */
+  payouts: number;
+  /** C12 — результат без учёта выплат (реализованный + нереализованный) */
+  resultWithoutPayout: number;
+  /** C13 — прибыль/убыток (чистый итог) */
+  cleanResult: number;
+  /** C14 — внесено своих средств (вложенный капитал нетто) */
+  investedNet: number;
+  /** C15 — доля результата, % от внесённых */
+  resultPercent: number;
+  /** C16 — рост до нуля, % */
+  growthToZero: number;
+  /** Список прочитанных ярлыков для логирования */
+  readLabels: string[];
+}

@@ -21,9 +21,29 @@ export class CircuitOpenError extends Error {
   }
 }
 
+/**
+ * Ошибка запроса (4xx): промпт слишком длинный, неверный API-ключ и т.п.
+ * НЕ должна считаться за сбой провайдера — circuit breaker не размыкается,
+ * повтор (retry) не делается.
+ */
+export class BadRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode?: number,
+  ) {
+    super(message);
+    this.name = 'BadRequestError';
+  }
+}
+
 /** Проверка «разомкнута ли цепь» для этой ошибки */
 export function isCircuitOpenError(error: unknown): boolean {
   return error instanceof CircuitOpenError;
+}
+
+/** Проверка «ошибка запроса (4xx)» — не сбой провайдера */
+export function isBadRequestError(error: unknown): error is BadRequestError {
+  return error instanceof BadRequestError;
 }
 
 export interface CircuitBreakerOptions {
@@ -137,6 +157,11 @@ export class CircuitBreaker {
       this.failures = 0; // успех закрывает серию ошибок
       return value;
     } catch (error) {
+      // BadRequestError (4xx) — ошибка запроса, не сбой провайдера:
+      // не считаем в failures, не размыкаем цепь.
+      if (isBadRequestError(error)) {
+        throw error;
+      }
       this.failures++;
       if (this.failures >= this.failureThreshold) {
         this.transitionTo('open');
@@ -215,7 +240,9 @@ export async function withRetry<T>(
   const factor = options.factor ?? 2;
   const jitter = options.jitter ?? false;
   const retryable =
-    options.retryable ?? ((error: unknown) => !isCircuitOpenError(error));
+    options.retryable ??
+    ((error: unknown) =>
+      !isCircuitOpenError(error) && !isBadRequestError(error));
 
   let attempt = 0;
   for (;;) {
@@ -275,7 +302,9 @@ export async function withFallback<T>(
 ): Promise<FallbackResult<T>> {
   const steps = [primary, ...fallbacks];
   const shouldFallback =
-    options.shouldFallback ?? ((error: unknown) => !isCircuitOpenError(error));
+    options.shouldFallback ??
+    ((error: unknown) =>
+      !isCircuitOpenError(error) && !isBadRequestError(error));
 
   for (let i = 0; i < steps.length; i++) {
     try {

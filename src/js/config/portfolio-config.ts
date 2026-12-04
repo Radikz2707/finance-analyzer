@@ -312,6 +312,12 @@ export const PortfolioConfig = {
     thesisEnabled: false,
     /** DecisionLogger — логирование инвестиционных решений; по умолчанию отключён */
     decisionLoggerEnabled: false,
+    /** B24: пороги диапазона из Excel-листа «Параметры фильтра» */
+    rangeThresholds: {
+      overheatPct: 80,       // перегрев (пик) — позиция ≥ 80%
+      benefitZonePct: 35,    // выгодная зона — позиция ≤ 35%
+      maxDropPct: -3,        // макс. падение — позиция ≤ -3%
+    } as const,
   } as const,
 
   /** Параметры уведомлений */

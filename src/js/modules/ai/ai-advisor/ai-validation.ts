@@ -268,6 +268,10 @@ const CONFLICTING_DIRECTIONS: Record<string, string[]> = {
   EXIT: ['BUY', 'куп', 'докуп', 'увелич'],
 };
 
+/** Минимальный абсолютный размер числа P&L для FACT_CHECK (₽).
+ * Числа меньше этого порога — мелкие транзакции, не P&L. */
+export const B21_PL_THRESHOLD_RUB = 10_000;
+
 // ============================================================================
 // Нормализация AI-направлений (кириллица → нормализованное действие)
 // ============================================================================
@@ -813,6 +817,169 @@ export function validateNumericComparisons(
 // ============================================================================
 
 /**
+ * B29: FACT_CHECK — числа ≥10K в нарративе сверяются с метриками шапки.
+ *
+ * Правило: mismatch только при совпадении ярлыка нарративного числа
+ * с ярлыком шапочной метрики. Числа без шапочного двойника
+ * (56 592, 13,0%, обороты) — не warning.
+ *
+ * Алгоритм:
+ * 1. Извлекаем header-метрику: {label: 'чистый итог', value: 219341.86}
+ * 2. Для каждого нарративного числа ≥10K извлекаем контекстный ярлык
+ * 3. Если ярлык числа совпадает с ярлыком header → сверяем значения
+ * 4. Несовпадение → warning. Нет совпадающего ярлыка → OK.
+ */
+export function validateNarrativeNumbersAgainstHeaders(
+  text: string,
+): Array<{ number: string; type: 'rub' | 'pct'; reason: string }> {
+  const mismatches: Array<{ number: string; type: 'rub' | 'pct'; reason: string }> = [];
+
+  // B29: стоп-слова для фильтра коротких ярлыков
+  const stopWords = new Set([
+    'на', 'в', 'и', 'роэ', 'roe', 'ytm', 'к', 'по', 'за', 'о', 'об',
+    'из', 'для', 'с', 'у', 'от', 'до', 'но', 'ноа', 'ноя', 'дек',
+    'янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт',
+  ]);
+
+  // 1. Извлекаем header-метрику с ярлыком
+  const headerMetrics: Array<{ label: string; value: number }> = [];
+  const headerRubPattern = /([А-Яа-яA-Z\s]{2,30})\s*([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)(?:\s*₽)?/g;
+  let hMatch;
+  while ((hMatch = headerRubPattern.exec(text)) !== null) {
+    const rawLabel = hMatch[1]?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
+    const rawNumber = hMatch[2]?.replace(/\u2212/g, '-').replace(/\s/g, '').replace(',', '.') ?? '0';
+    const val = Math.abs(Number.parseFloat(rawNumber));
+    if (Number.isFinite(val) && val >= B21_PL_THRESHOLD_RUB && rawLabel.length > 0) {
+      // B29: отбрасываем короткие ярлыки
+      const words = rawLabel.split(/\s+/).filter((w) => w.length > 1 && !stopWords.has(w));
+      if (words.length < 2) continue;
+      headerMetrics.push({ label: rawLabel, value: val });
+    }
+  }
+
+  // 2. Извлекаем header-проценты с ярлыками
+  const headerPctMetrics: Array<{ label: string; value: number }> = [];
+  const headerPctPattern = /([А-Яа-яA-Z\s]{2,30})\s*([−-]?\d+(?:[.,]\d{1,2})?)\s*%/g;
+  while ((hMatch = headerPctPattern.exec(text)) !== null) {
+    const rawLabel = hMatch[1]?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
+    const rawPct = hMatch[2]?.replace(/\u2212/g, '-').replace(',', '.') ?? '0';
+    const val = Number.parseFloat(rawPct);
+    if (Number.isFinite(val) && rawLabel.length > 0) {
+      headerPctMetrics.push({ label: rawLabel, value: Math.abs(val) });
+    }
+  }
+
+  // 3. Извлекаем нарративные числа с контекстными ярлыками
+  // Sentence-boundary matching: ярлык ищется ТОЛЬКО в том же предложении,
+  // что и число. Разбивка по .  !  ?  \n — исключает мусорные привязки
+  // типа «ключевая ставка цб составляет −201 835 ₽».
+  const rubPattern = /([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)\s*₽/g;
+  while ((hMatch = rubPattern.exec(text)) !== null) {
+    const rawNumber = hMatch[1]?.replace(/\s/g, '').replace(/\u2212/g, '-').replace(',', '.') ?? '0';
+    const numVal = Math.abs(Number.parseFloat(rawNumber));
+    if (!Number.isFinite(numVal) || numVal < B21_PL_THRESHOLD_RUB) continue;
+
+    // Находим предложение, в котором находится число
+    const numIdx = hMatch.index;
+    let sentStart = numIdx;
+    let sentEnd = numIdx + hMatch[0]!.length;
+
+    // Ищем начало предложения (ищем ближайший .  !  ?  \n перед числом)
+    for (let i = numIdx - 1; i >= 0; i--) {
+      const ch = text[i];
+      if (ch === '.' || ch === '!' || ch === '?' || ch === '\n') {
+        sentStart = i + 1;
+        break;
+      }
+    }
+    // Ищем конец предложения (ищем ближайший .  !  ?  \n после числа)
+    for (let i = numIdx + hMatch[0]!.length; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '.' || ch === '!' || ch === '?' || ch === '\n') {
+        sentEnd = i;
+        break;
+      }
+    }
+
+    const sentence = text.slice(sentStart, sentEnd).trim().toLowerCase();
+    const numLabel = sentence.replace(/\s+/g, ' ').trim();
+
+    if (!numLabel) continue; // нет ярлыка — пропускаем
+
+    // B29: отбрасываем короткие ярлыки (≤2 значимых слова) — «на», «roe», «ytm»
+    const words = numLabel.split(/\s+/).filter((w) => w.length > 1 && !stopWords.has(w));
+    if (words.length < 2) continue; // ярлык слишком короткий — пропускаем
+
+    // Ищем header с совпадающим ярлыком
+    const matchingHeader = headerMetrics.find((hm) => {
+      return hm.label.includes(numLabel) || numLabel.includes(hm.label);
+    });
+    if (matchingHeader) {
+      // Ярлык совпал — сверяем значения
+      const tolerance = Math.max(1, matchingHeader.value * 0.01);
+      if (Math.abs(numVal - matchingHeader.value) > tolerance) {
+        mismatches.push({
+          number: hMatch[1]!.trim(),
+          type: 'rub',
+          reason: `число ${hMatch[1]!.trim()} ₽ помечено как «${numLabel}», но метрика шапки «${matchingHeader.label}» = ${matchingHeader.value} — ярлык не к тому числу`,
+        });
+      }
+    }
+    // Ярлык не совпал ни с одним header — OK, число без шапочного двойника
+  }
+
+  // 4. Проценты: аналогично — только при совпадении ярлыка
+  const pctPattern = /([−-]?\d+(?:[.,]\d{1,2})?)\s*%/g;
+  while ((hMatch = pctPattern.exec(text)) !== null) {
+    const rawPct = hMatch[1]?.replace(/\u2212/g, '-').replace(',', '.') ?? '0';
+    const pctVal = Math.abs(Number.parseFloat(rawPct));
+    if (!Number.isFinite(pctVal)) continue;
+
+    // Sentence-boundary для процентов
+    const numIdx = hMatch.index;
+    let sentStart = numIdx;
+    let sentEnd = numIdx + hMatch[0]!.length;
+
+    for (let i = numIdx - 1; i >= 0; i--) {
+      const ch = text[i];
+      if (ch === '.' || ch === '!' || ch === '?' || ch === '\n') {
+        sentStart = i + 1;
+        break;
+      }
+    }
+    for (let i = numIdx + hMatch[0]!.length; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '.' || ch === '!' || ch === '?' || ch === '\n') {
+        sentEnd = i;
+        break;
+      }
+    }
+
+    const sentence = text.slice(sentStart, sentEnd).trim().toLowerCase();
+    const pctLabel = sentence.replace(/\s+/g, ' ').trim();
+
+    if (!pctLabel) continue;
+
+    const matchingPctHeader = headerPctMetrics.find((hm) => {
+      return hm.label.includes(pctLabel) || pctLabel.includes(hm.label);
+    });
+    if (matchingPctHeader) {
+      const tolerance = Math.max(0.1, matchingPctHeader.value * 0.01);
+      if (Math.abs(pctVal - matchingPctHeader.value) > tolerance) {
+        mismatches.push({
+          number: hMatch[1]!.trim() + '%',
+          type: 'pct',
+          reason: `процент ${hMatch[1]!.trim()}% помечен как «${pctLabel}», но метрика шапки «${matchingPctHeader.label}» = ${matchingPctHeader.value} — ярлык не к тому числу`,
+        });
+      }
+    }
+    // Ярлык не совпал — OK
+  }
+
+  return mismatches;
+}
+
+/**
  * Выполняет полную пост-обработку AI-текста:
  *  1. Валидация направлений против PortfolioMath
  *  2. Проверка и исправление числовых сравнений
@@ -838,12 +1005,26 @@ export function postProcessAiText(
   const numericComparisonValidation =
     validateNumericComparisons(policySafeText);
   if (numericComparisonValidation.corrections.length > 0) {
-    warnings.push(
-      `[FACT_CHECK] Исправлено числовых сравнений: ${numericComparisonValidation.corrections.length} ` +
-        numericComparisonValidation.corrections
-          .map((c) => `(${c.left} ${c.claimed} ${c.right} → ${c.actual})`)
-          .join(', '),
+    // B27: auto-correction отключена — текст НЕ меняется.
+    // Разделяем skip-ta/skip-period (TA-имена) и остальные.
+    const skipped = numericComparisonValidation.corrections.filter(
+      (c) => c.actual === 'skip-ta' || c.actual === 'skip-period',
     );
+    const uncorrected = numericComparisonValidation.corrections.filter(
+      (c) => c.actual !== 'skip-ta' && c.actual !== 'skip-period',
+    );
+    if (skipped.length > 0) {
+      warnings.push(
+        `[FACT_CHECK] Сравнений не проверено автоматически (TA-имена): ${skipped.length} ` +
+          skipped.map((c) => `(${c.left} ${c.claimed} ${c.right} → ${c.actual})`).join(', '),
+      );
+    }
+    if (uncorrected.length > 0) {
+      warnings.push(
+        `[FACT_CHECK] Сравнений не проверено (B27 отключает автокоррекцию): ${uncorrected.length} ` +
+          uncorrected.map((c) => `(${c.left} ${c.claimed} ${c.right} → ${c.actual})`).join(', '),
+      );
+    }
   }
 
   // 1. Валидация направлений
@@ -883,10 +1064,6 @@ export function postProcessAiText(
         `${withPlaceholder} заменены на [ДАННЫЕ_УДАЛЕНЫ]`,
     );
   }
-
-/** Минимальный абсолютный размер числа P&L для FACT_CHECK B21 (₽).
- * Числа меньше этого порога — мелкие транзакции, не P&L. */
-const B21_PL_THRESHOLD_RUB = 10_000;
 
 // ─── B21: FACT_CHECK «число ↔ метрика» ───
 // Числа P&L (−68 714, −151 819 и т.п.) должны иметь ярлык:
@@ -987,8 +1164,44 @@ const B21_PL_THRESHOLD_RUB = 10_000;
     }
   }
 
-  if (unlabeledNumbers.length > 0) {
+  // ─── B21 (доп.): unlabeled-vs-labeled cross-check ───
+  // Если в нарративе есть число без ярлыка, а в шапке есть помеченная
+  // метрика с ДРУГИМ значением — это не просто «без ярлыка», а
+  // «ярлык не к тому числу» (LLM приписала метрику к wrong number).
+  // Проверяем каждое unlabeled число против ВСЕХ header-значений.
+  if (headerValues.length > 0) {
     for (const item of unlabeledNumbers) {
+      const rawNum = item.number.replace(/\s/g, '').replace(/\u2212/g, '-');
+      const numVal = Math.abs(Number.parseFloat(rawNum.replace(',', '.')));
+      if (!Number.isFinite(numVal)) continue;
+
+      // Ищем header, значение которого НЕ совпадает с unlabeled числом.
+      // Если ВСЕ header-значения совпадают — это не проблема.
+      // Если хотя бы один header отличается — потенциальный mismatch.
+      const mismatchedHeader = headerValues.find((hv) => {
+        const tolerance = Math.max(1, hv.value * 0.01);
+        return Math.abs(numVal - hv.value) > tolerance;
+      });
+      if (mismatchedHeader) {
+        mismatchedNumbers.push({
+          number: item.number,
+          label: mismatchedHeader.label,
+          headerValue: String(mismatchedHeader.value),
+        });
+        console.log(
+          `[B21] UNLABELED-MISMATCH: ${item.number} has no label ` +
+            `but header "${mismatchedHeader.label}" = ${mismatchedHeader.value}`,
+        );
+      }
+    }
+  }
+
+  if (unlabeledNumbers.length > 0) {
+    // После cross-check оставляем warning только для тех чисел,
+    // которые НЕ попали в mismatchedNumbers (т.е. нет header для сверки).
+    const mismatchedSet = new Set(mismatchedNumbers.map((m) => m.number));
+    for (const item of unlabeledNumbers) {
+      if (mismatchedSet.has(item.number)) continue; // уже в mismatched
       warnings.push(
         `[FACT_CHECK] B21: число ${item.number} ₽ без ярлыка метрики ` +
           '(ожидаются: «реализованный убыток», «нереализованный», «чистый итог» и т.п.)',
@@ -1002,6 +1215,97 @@ const B21_PL_THRESHOLD_RUB = 10_000;
         `[FACT_CHECK] B21: число ${item.number} ₽ помечено как «${item.label}», ` +
           `но заголовок содержит ${item.headerValue} ₽ — ярлык не к тому числу`,
       );
+    }
+  }
+
+  // ─── B29: FACT_CHECK — числа ≥10K сверяются с метриками шапки ───
+  const b29Mismatches = validateNarrativeNumbersAgainstHeaders(policySafeText);
+  if (b29Mismatches.length > 0) {
+    for (const m of b29Mismatches) {
+      warnings.push(
+        `[FACT_CHECK] B29: ${m.reason}`,
+      );
+    }
+  }
+
+  // ─── B31: FACT_CHECK — «ссылка на политику» ↔ реальный конфиг ───
+  // Если модель говорит «усреднение запрещено политикой» или
+  // «продажа запрещена политикой» — проверяем, что no-sell конфиг
+  // действительно содержит этот тикер/тип актива.
+  if (policy) {
+    const policyTextPatterns = [
+      // «усреднение запрещено политикой» — no-sell НЕ запрещает покупки
+      {
+        pattern: /усреднен[ииея]\s*запрещен[оаы]\s*политик[ои]/i,
+        action: 'усреднение',
+        check: () => {
+          // no-sell политика запрещает ПРОДАЖИ, не покупки/усреднение
+          return { isFalse: true, reason: 'no-sell политика запрещает только продажи, не покупки или усреднение' };
+        },
+      },
+      // «продажа запрещена политикой» — проверяем noSellTickers/noSellAssetTypes
+      {
+        pattern: /продаж[аы]\s*запрещен[аы]\s*политик[ои]/i,
+        action: 'продажа',
+        check: () => {
+          // Ищем тикеры в контексте
+          const tickerContext = policySafeText.match(/(?:запрещен[аы]\s*политик[ои].*?)([A-Z]{2,8})/i);
+          if (tickerContext) {
+            const ticker = tickerContext[1]?.toUpperCase();
+            const isBlocked = policy.noSellTickers?.some((t) => t.toUpperCase() === ticker) ||
+              policy.noSellAssetTypes?.some((t) => t.toUpperCase() === ticker);
+            if (!isBlocked) {
+              return { isFalse: true, reason: `тикер ${ticker} не в списке no-sell политики` };
+            }
+          }
+          return { isFalse: false };
+        },
+      },
+    ];
+
+    for (const pp of policyTextPatterns) {
+      const match = policySafeText.match(pp.pattern);
+      if (match) {
+        const result = pp.check();
+        if (result.isFalse) {
+          warnings.push(
+            `[FACT_CHECK] B31: утверждение «${pp.action} запрещена политикой» не соответствует конфигу: ${result.reason}`,
+          );
+        }
+      }
+    }
+  }
+
+  // ─── B31-усиление: сверка упомянутых лимитов с колонкой файла ───
+  // Модель упоминает «лимит 20%» для PLZL — файл QUIK даёт «Максимальная доля» 8,00%.
+  // Извлекаем упоминания лимитов из текста и сверяем с assetAnalysis.maxPositionLimitPct.
+  const limitPattern = /лимит\s+(\d+(?:[.,]\d+)?)\s*%/gi;
+  let limitMatch;
+  while ((limitMatch = limitPattern.exec(policySafeText)) !== null) {
+    const mentionedLimit = Number.parseFloat(limitMatch[1]!.replace(',', '.'));
+    if (!Number.isFinite(mentionedLimit)) continue;
+
+    // Ищем тикер в контексте (±50 символов до упоминания лимита)
+    const contextStart = Math.max(0, limitMatch.index - 50);
+    const context = policySafeText.slice(contextStart, limitMatch.index);
+    const tickerMatch = context.match(/\b([A-Z]{2,8})\b/);
+    if (!tickerMatch) continue;
+
+    const ticker = tickerMatch[1]?.toUpperCase();
+    // Ищем актив в analysis
+    const asset = assetsAnalysis.find((a) => a.ticker.toUpperCase() === ticker);
+    if (!asset) continue;
+
+    // Проверяем: есть ли в asset поле maxPositionLimitPct (из колонки «Максимальная доля» Excel)
+    // Если есть — сверяем. Если нет — пропускаем (данные недоступны).
+    const maxLimitPct = (asset as unknown as Record<string, unknown>).maxPositionLimitPct as number | undefined;
+    if (maxLimitPct != null && maxLimitPct > 0) {
+      const tolerance = Math.max(0.5, maxLimitPct * 0.05);
+      if (Math.abs(mentionedLimit - maxLimitPct) > tolerance) {
+        warnings.push(
+          `[FACT_CHECK] B31: упомянутый лимит «${mentionedLimit}%» для ${ticker} не совпадает с файлом: «Максимальная доля» = ${maxLimitPct}%`,
+        );
+      }
     }
   }
 

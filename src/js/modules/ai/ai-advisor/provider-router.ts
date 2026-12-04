@@ -17,6 +17,7 @@ import {
   withRetry,
   withFallback,
   type CircuitBreakerSnapshot,
+  BadRequestError,
 } from '../../ai/pipeline/infrastructure/circuit-breaker.js';
 
 /** Функция запроса к конкретному AI-провайдеру */
@@ -74,7 +75,34 @@ export class AiProviderRouter {
       const breaker = this.getOrCreateBreaker(provider);
       return (): Promise<string> =>
         withRetry(
-          () => breaker.execute(() => provider.query(systemPrompt, userPrompt)),
+          () =>
+            breaker.execute(async () => {
+              try {
+                return await provider.query(systemPrompt, userPrompt);
+              } catch (error) {
+                // Axios 4xx → BadRequestError: не размыкать circuit breaker,
+                // не ретраить. Залогировать тело ответа для диагностики.
+                const axiosErr = error as Error & {
+                  response?: { status?: number; data?: unknown };
+                };
+                if (axiosErr.response?.status && axiosErr.response.status >= 400 && axiosErr.response.status < 500) {
+                  const status = axiosErr.response.status;
+                  let body: string;
+                  try {
+                    body =
+                      typeof axiosErr.response.data === 'string'
+                        ? axiosErr.response.data.slice(0, 500)
+                        : JSON.stringify(axiosErr.response.data, null, 2).slice(0, 500);
+                  } catch {
+                    body = '<не удалось сериализовать body>';
+                  }
+                  const msg = `HTTP ${status} от ${provider.name}: ${body || '<пусто>'}`;
+                  console.error(`[AiRouter] ${msg}`);
+                  throw new BadRequestError(msg, status);
+                }
+                throw error;
+              }
+            }),
           {
             retries: provider.retries ?? 2,
             baseDelayMs: provider.baseDelayMs ?? 100,

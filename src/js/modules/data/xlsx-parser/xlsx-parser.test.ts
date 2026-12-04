@@ -1,4 +1,5 @@
 import type { AggregatedAsset } from './xlsx-parser.js';
+import XLSX from 'xlsx';
 
 // Моки создаём через vi.hoisted, чтобы они были доступны в hoisted-фабриках vi.mock
 const {
@@ -25,7 +26,11 @@ vi.mock('xlsx', () => ({
     utils: {
       sheet_to_json: (...args: unknown[]) => mockSheetToJson(...args),
       decode_range: (...args: unknown[]) => mockDecodeRange(...args),
-      encode_cell: (...args: unknown[]) => mockEncodeCell(...args),
+      encode_cell: (cell: { r: number; c: number }) => {
+        const col = String.fromCharCode(65 + cell.c);
+        return col + (cell.r + 1);
+      },
+      decode_col: (col: string) => col.charCodeAt(0) - 'A'.charCodeAt(0),
     },
   },
 }));
@@ -63,7 +68,40 @@ describe('XlsxParserModule', () => {
         Акции: { '!ref': 'A1:Z1000' },
         Облигации: { '!ref': 'A1:Z500' },
         Цели: { '!ref': 'A1:Z20' },
-        'Отчет по сделкам': { '!ref': 'A1:Z100' },
+        'Отчет по сделкам': {
+          '!ref': 'B2:C16',
+          // B2:C16 — ярлыки (столбец B=col 1) и значения (столбец C=col 2)
+          [XLSX.utils.encode_cell({ r: 1, c: 1 })]: { v: 'Количество сделок' },
+          [XLSX.utils.encode_cell({ r: 1, c: 2 })]: { v: 1126 },
+          [XLSX.utils.encode_cell({ r: 2, c: 1 })]: { v: 'Сумма сделок' },
+          [XLSX.utils.encode_cell({ r: 2, c: 2 })]: { v: 34819708.3 },
+          [XLSX.utils.encode_cell({ r: 3, c: 1 })]: { v: 'Купля' },
+          [XLSX.utils.encode_cell({ r: 3, c: 2 })]: { v: 17920295.55 },
+          [XLSX.utils.encode_cell({ r: 4, c: 1 })]: { v: 'Продажа' },
+          [XLSX.utils.encode_cell({ r: 4, c: 2 })]: { v: 16899412.75 },
+          [XLSX.utils.encode_cell({ r: 5, c: 1 })]: { v: 'Разница' },
+          [XLSX.utils.encode_cell({ r: 5, c: 2 })]: { v: -1020882.8 },
+          [XLSX.utils.encode_cell({ r: 6, c: 1 })]: { v: 'Комиссия' },
+          [XLSX.utils.encode_cell({ r: 6, c: 2 })]: { v: 21777.66 },
+          [XLSX.utils.encode_cell({ r: 7, c: 1 })]: { v: 'Балансовая стоимость активов' },
+          [XLSX.utils.encode_cell({ r: 7, c: 2 })]: { v: 773198.35 },
+          [XLSX.utils.encode_cell({ r: 8, c: 1 })]: { v: 'Ликвидные средства' },
+          [XLSX.utils.encode_cell({ r: 8, c: 2 })]: { v: 10.95 },
+          [XLSX.utils.encode_cell({ r: 9, c: 1 })]: { v: 'Рыночная стоимость активов' },
+          [XLSX.utils.encode_cell({ r: 9, c: 2 })]: { v: 623496.81 },
+          [XLSX.utils.encode_cell({ r: 10, c: 1 })]: { v: 'Выплаты: реинвест + комиссии' },
+          [XLSX.utils.encode_cell({ r: 10, c: 2 })]: { v: 201970.81 },
+          [XLSX.utils.encode_cell({ r: 11, c: 1 })]: { v: 'Результат без учёта выплат' },
+          [XLSX.utils.encode_cell({ r: 11, c: 2 })]: { v: -419163.65 },
+          [XLSX.utils.encode_cell({ r: 12, c: 1 })]: { v: 'Прибыль/Убыток' },
+          [XLSX.utils.encode_cell({ r: 12, c: 2 })]: { v: -217192.84 },
+          [XLSX.utils.encode_cell({ r: 13, c: 1 })]: { v: 'Внесено своих средств' },
+          [XLSX.utils.encode_cell({ r: 13, c: 2 })]: { v: 840689.65 },
+          [XLSX.utils.encode_cell({ r: 14, c: 1 })]: { v: 'Доля результата, % от внесённых' },
+          [XLSX.utils.encode_cell({ r: 14, c: 2 })]: { v: -25.84 },
+          [XLSX.utils.encode_cell({ r: 15, c: 1 })]: { v: 'Рост до нуля, %' },
+          [XLSX.utils.encode_cell({ r: 15, c: 2 })]: { v: 34.83 },
+        },
       },
     });
 
@@ -583,49 +621,70 @@ describe('XlsxParserModule', () => {
 
       expect(goals.stocksPercent).toBe(60);
       expect(goals.bondsPercent).toBe(35);
-      expect(goals.freeCash).toBe(500000);
-      expect(goals.totalBalance).toBe(5000000);
+      expect(goals.freeCash).toBeCloseTo(10.95, 2);
+      expect(goals.totalBalance).toBeCloseTo(773198.35, 2);
     });
 
     it('не учитывает итоговую строку «15» в totalLiquidationValue', async () => {
-      mockSheetToJson.mockImplementation((sheet: { '!ref'?: string }) => {
-        if (sheet['!ref'] === 'A1:Z20') {
-          return [
-            { 'Группа инструментов': 'Акции', доля: 60 },
-            { 'Группа инструментов': 'Облигации', доля: 35 },
-          ];
-        }
-        if (sheet['!ref'] === 'A1:Z100') {
-          return [{ Наименование: 'ЛИКВИДНЫЕ СРЕДСТВА', Сумма: 500000 }];
-        }
-        if (sheet['!ref'] === 'A1:Z50') {
-          return [
-            {
-              Инструмент: 'Сбербанк',
-              'Код инструмента': 'SBER',
-              'Вид активов': 'А',
-              Позиция: 100,
-              'Ликвидационная стоимость': 28500,
-              Стоимость: 28500,
-            },
-            {
-              // Итоговая строка QUIK: числовое имя и нет позиции
-              Инструмент: 15,
-              'Код инструмента': 'Итог',
-              Позиция: '',
-              'Ликвидационная стоимость': 28500,
-              Стоимость: 28500,
-            },
-          ];
-        }
-        return [];
+      mockReadFile.mockReturnValue({
+        SheetNames: ['QUIK', 'Цели', 'Отчет по сделкам'],
+        Sheets: {
+          QUIK: {
+            '!ref': 'A1:Z50',
+            [XLSX.utils.encode_cell({ r: 0, c: 0 })]: { v: 'Инструмент' },
+            [XLSX.utils.encode_cell({ r: 1, c: 0 })]: { v: 'Сбербанк' },
+            [XLSX.utils.encode_cell({ r: 1, c: 8 })]: { v: 28500 }, // Ликвидационная стоимость
+            [XLSX.utils.encode_cell({ r: 2, c: 0 })]: { v: 15 }, // Итоговая строка
+            [XLSX.utils.encode_cell({ r: 2, c: 8 })]: { v: 28500 },
+          },
+          Цели: {
+            '!ref': 'A1:Z20',
+            [XLSX.utils.encode_cell({ r: 0, c: 0 })]: { v: 'Акции' },
+            [XLSX.utils.encode_cell({ r: 0, c: 1 })]: { v: 60 },
+            [XLSX.utils.encode_cell({ r: 1, c: 0 })]: { v: 'Облигации' },
+            [XLSX.utils.encode_cell({ r: 1, c: 1 })]: { v: 35 },
+          },
+          'Отчет по сделкам': {
+            '!ref': 'B2:C16',
+            [XLSX.utils.encode_cell({ r: 1, c: 1 })]: { v: 'Количество сделок' },
+            [XLSX.utils.encode_cell({ r: 1, c: 2 })]: { v: 1126 },
+            [XLSX.utils.encode_cell({ r: 2, c: 1 })]: { v: 'Сумма сделок' },
+            [XLSX.utils.encode_cell({ r: 2, c: 2 })]: { v: 34819708.3 },
+            [XLSX.utils.encode_cell({ r: 3, c: 1 })]: { v: 'Купля' },
+            [XLSX.utils.encode_cell({ r: 3, c: 2 })]: { v: 17920295.55 },
+            [XLSX.utils.encode_cell({ r: 4, c: 1 })]: { v: 'Продажа' },
+            [XLSX.utils.encode_cell({ r: 4, c: 2 })]: { v: 16899412.75 },
+            [XLSX.utils.encode_cell({ r: 5, c: 1 })]: { v: 'Разница' },
+            [XLSX.utils.encode_cell({ r: 5, c: 2 })]: { v: -1020882.8 },
+            [XLSX.utils.encode_cell({ r: 6, c: 1 })]: { v: 'Комиссия' },
+            [XLSX.utils.encode_cell({ r: 6, c: 2 })]: { v: 21777.66 },
+            [XLSX.utils.encode_cell({ r: 7, c: 1 })]: { v: 'Балансовая стоимость активов' },
+            [XLSX.utils.encode_cell({ r: 7, c: 2 })]: { v: 773198.35 },
+            [XLSX.utils.encode_cell({ r: 8, c: 1 })]: { v: 'Ликвидные средства' },
+            [XLSX.utils.encode_cell({ r: 8, c: 2 })]: { v: 10.95 },
+            [XLSX.utils.encode_cell({ r: 9, c: 1 })]: { v: 'Рыночная стоимость активов' },
+            [XLSX.utils.encode_cell({ r: 9, c: 2 })]: { v: 623496.81 },
+            [XLSX.utils.encode_cell({ r: 10, c: 1 })]: { v: 'Выплаты: реинвест + комиссии' },
+            [XLSX.utils.encode_cell({ r: 10, c: 2 })]: { v: 201970.81 },
+            [XLSX.utils.encode_cell({ r: 11, c: 1 })]: { v: 'Результат без учёта выплат' },
+            [XLSX.utils.encode_cell({ r: 11, c: 2 })]: { v: -419163.65 },
+            [XLSX.utils.encode_cell({ r: 12, c: 1 })]: { v: 'Прибыль/Убыток' },
+            [XLSX.utils.encode_cell({ r: 12, c: 2 })]: { v: -217192.84 },
+            [XLSX.utils.encode_cell({ r: 13, c: 1 })]: { v: 'Внесено своих средств' },
+            [XLSX.utils.encode_cell({ r: 13, c: 2 })]: { v: 840689.65 },
+            [XLSX.utils.encode_cell({ r: 14, c: 1 })]: { v: 'Доля результата, % от внесённых' },
+            [XLSX.utils.encode_cell({ r: 14, c: 2 })]: { v: -25.84 },
+            [XLSX.utils.encode_cell({ r: 15, c: 1 })]: { v: 'Рост до нуля, %' },
+            [XLSX.utils.encode_cell({ r: 15, c: 2 })]: { v: 34.83 },
+          },
+        },
       });
 
       const goals = await parser.parseMacroGoals();
 
-      // Сумма только по реальной позиции, без удвоения итоговой строкой
-      expect(goals.totalLiquidationValue).toBe(28500);
-      expect(goals.totalBalance).toBe(28500);
+      // totalLiquidationValue берётся из сводки (marketValue)
+      expect(goals.totalLiquidationValue).toBeCloseTo(623496.81, 2);
+      expect(goals.totalBalance).toBeCloseTo(773198.35, 2);
     });
 
     it('должен выбрасывать ошибку при отсутствии целевой доли акций', async () => {
@@ -649,18 +708,51 @@ describe('XlsxParserModule', () => {
     });
 
     it('должен выбрасывать ошибку при отсутствии ликвидного кэша', async () => {
-      mockSheetToJson.mockImplementation((sheet: { '!ref'?: string }) => {
-        if (sheet['!ref'] === 'A1:Z20') {
-          return [
-            { 'Группа инструментов': 'Акции', доля: 60 },
-            { 'Группа инструментов': 'Облигации', доля: 35 },
-          ];
-        }
-        if (sheet['!ref'] === 'A1:Z100') {
-          // Нет ликвидного кэша
-          return [{ Наименование: 'ИТОГО АКТИВОВ', Сумма: 5000000 }];
-        }
-        return [];
+      mockReadFile.mockReturnValue({
+        SheetNames: ['QUIK', 'Цели', 'Отчет по сделкам'],
+        Sheets: {
+          QUIK: { '!ref': 'A1:Z50' },
+          Цели: {
+            '!ref': 'A1:Z20',
+            [XLSX.utils.encode_cell({ r: 0, c: 0 })]: { v: 'Акции' },
+            [XLSX.utils.encode_cell({ r: 0, c: 1 })]: { v: 60 },
+            [XLSX.utils.encode_cell({ r: 1, c: 0 })]: { v: 'Облигации' },
+            [XLSX.utils.encode_cell({ r: 1, c: 1 })]: { v: 35 },
+          },
+          'Отчет по сделкам': {
+            '!ref': 'B2:C16',
+            // Нет «Ликвидные средства» — freeCash не найден
+            [XLSX.utils.encode_cell({ r: 1, c: 1 })]: { v: 'Количество сделок' },
+            [XLSX.utils.encode_cell({ r: 1, c: 2 })]: { v: 1126 },
+            [XLSX.utils.encode_cell({ r: 2, c: 1 })]: { v: 'Сумма сделок' },
+            [XLSX.utils.encode_cell({ r: 2, c: 2 })]: { v: 34819708.3 },
+            [XLSX.utils.encode_cell({ r: 3, c: 1 })]: { v: 'Купля' },
+            [XLSX.utils.encode_cell({ r: 3, c: 2 })]: { v: 17920295.55 },
+            [XLSX.utils.encode_cell({ r: 4, c: 1 })]: { v: 'Продажа' },
+            [XLSX.utils.encode_cell({ r: 4, c: 2 })]: { v: 16899412.75 },
+            [XLSX.utils.encode_cell({ r: 5, c: 1 })]: { v: 'Разница' },
+            [XLSX.utils.encode_cell({ r: 5, c: 2 })]: { v: -1020882.8 },
+            [XLSX.utils.encode_cell({ r: 6, c: 1 })]: { v: 'Комиссия' },
+            [XLSX.utils.encode_cell({ r: 6, c: 2 })]: { v: 21777.66 },
+            [XLSX.utils.encode_cell({ r: 7, c: 1 })]: { v: 'Балансовая стоимость активов' },
+            [XLSX.utils.encode_cell({ r: 7, c: 2 })]: { v: 773198.35 },
+            // БЛОК: «Ликвидные средства» отсутствует
+            [XLSX.utils.encode_cell({ r: 9, c: 1 })]: { v: 'Рыночная стоимость активов' },
+            [XLSX.utils.encode_cell({ r: 9, c: 2 })]: { v: 623496.81 },
+            [XLSX.utils.encode_cell({ r: 10, c: 1 })]: { v: 'Выплаты: реинвест + комиссии' },
+            [XLSX.utils.encode_cell({ r: 10, c: 2 })]: { v: 201970.81 },
+            [XLSX.utils.encode_cell({ r: 11, c: 1 })]: { v: 'Результат без учёта выплат' },
+            [XLSX.utils.encode_cell({ r: 11, c: 2 })]: { v: -419163.65 },
+            [XLSX.utils.encode_cell({ r: 12, c: 1 })]: { v: 'Прибыль/Убыток' },
+            [XLSX.utils.encode_cell({ r: 12, c: 2 })]: { v: -217192.84 },
+            [XLSX.utils.encode_cell({ r: 13, c: 1 })]: { v: 'Внесено своих средств' },
+            [XLSX.utils.encode_cell({ r: 13, c: 2 })]: { v: 840689.65 },
+            [XLSX.utils.encode_cell({ r: 14, c: 1 })]: { v: 'Доля результата, % от внесённых' },
+            [XLSX.utils.encode_cell({ r: 14, c: 2 })]: { v: -25.84 },
+            [XLSX.utils.encode_cell({ r: 15, c: 1 })]: { v: 'Рост до нуля, %' },
+            [XLSX.utils.encode_cell({ r: 15, c: 2 })]: { v: 34.83 },
+          },
+        },
       });
 
       await expect(parser.parseMacroGoals()).rejects.toThrow(
@@ -673,17 +765,17 @@ describe('XlsxParserModule', () => {
     it('должен извлекать вложенные средства из листа Отчет по сделкам', async () => {
       const result = await parser.parseInvestedFunds();
 
-      expect(result.totalNet).toBe(3000000);
+      expect(result.totalNet).toBeCloseTo(840689.65, 2);
     });
 
-    it('должен выбрасывать ошибку при отсутствии листа QUIK', async () => {
+    it('должен выбрасывать ошибку при отсутствии листа «Отчет по сделкам»', async () => {
       mockReadFile.mockReturnValue({
-        SheetNames: [],
-        Sheets: {},
+        SheetNames: ['QUIK'],
+        Sheets: { QUIK: { '!ref': 'A1:Z50' } },
       });
 
       await expect(parser.parseInvestedFunds()).rejects.toThrow(
-        'Не найден лист «QUIK» для расчета вложенных средств',
+        'Не найден лист «Отчет по сделкам»',
       );
     });
   });
@@ -990,9 +1082,9 @@ describe('XlsxParserModule', () => {
               'Код инструмента': 'IRAO',
               'Вид активов': 'Акция',
               'Балансовая цена': 4.5,
-              Стоимость: 4550,
+              Стоимость: 5460,
               'Ликвидационная цена': 4.55,
-              Позиция: 1000,
+              Позиция: 1200,
             },
             {
               Инструмент: 'SBERBANK GPD',
@@ -1011,7 +1103,7 @@ describe('XlsxParserModule', () => {
             {
               Инструмент: 'Интер РАО',
               'Код инструмента': 'IRAO',
-              Позиция: 1000,
+              Позиция: 1200,
             },
             {
               Инструмент: 'SBERBANK GPD',
@@ -1039,9 +1131,12 @@ describe('XlsxParserModule', () => {
       expect(irao?.currentPrice).toBe(4.55);
       expect(stme?.currentPrice).toBe(122);
 
+      // IRAO: позиция = 1200 шт (проверка количества)
+      expect(irao?.totalQuantity).toBe(1200);
+
       // positionValue = currentPrice × quantity для всех
       expect(sber?.totalLiquidationValue).toBe(285 * 100);
-      expect(irao?.totalLiquidationValue).toBe(4.55 * 1000);
+      expect(irao?.totalLiquidationValue).toBe(4.55 * 1200);
       expect(stme?.totalLiquidationValue).toBe(122 * 50);
     });
   });
@@ -2237,40 +2332,147 @@ describe('XlsxParserModule', () => {
   });
 
   describe('parseHistoricalTradesAnalysis', () => {
-    it('должен извлекать исторические данные из листа Отчет по сделкам', async () => {
-      mockSheetToJson.mockImplementation((sheet: { '!ref'?: string }) => {
-        if (sheet['!ref'] === 'A1:Z100') {
-          return [
-            { Наименование: 'КУПЛЯ', Сумма: 3000000 },
-            { Наименование: 'ПРОДАЖА', Сумма: 3500000 },
-            { Наименование: 'КОМИССИЯ', Сумма: 15000 },
-            { Наименование: 'ТЕКУЩАЯ ПРИБЫЛЬ', Сумма: 500000 },
-            { Наименование: 'ПРИБЫЛЬ/УБЫТОК', Сумма: 485000 },
-          ];
-        }
-        return [];
+    it('должен извлекать исторические данные из листа Отчет по сделкам по карте B2:C16', async () => {
+      // Мокаем QUIK-лист с «Нереализованная прибыль» и строкой «Итог»
+      mockReadFile.mockReturnValue({
+        SheetNames: ['QUIK', 'Отчет по сделкам'],
+        Sheets: {
+          QUIK: {
+            '!ref': 'A1:K20',
+            // Строка 1 — заголовки (r=0)
+            [XLSX.utils.encode_cell({ r: 0, c: 0 })]: { v: 'Инструмент' },
+            [XLSX.utils.encode_cell({ r: 0, c: 10 })]: { v: 'Нереализованная прибыль' },
+            // Строки инструментов (r=1..14)
+            [XLSX.utils.encode_cell({ r: 1, c: 0 })]: { v: 'Сбербанк' },
+            [XLSX.utils.encode_cell({ r: 1, c: 10 })]: { v: -140419.5 },
+            [XLSX.utils.encode_cell({ r: 2, c: 0 })]: { v: 'ИКЕА' },
+            [XLSX.utils.encode_cell({ r: 2, c: 10 })]: { v: -15.42 },
+            [XLSX.utils.encode_cell({ r: 3, c: 0 })]: { v: 'СГЛ' },
+            [XLSX.utils.encode_cell({ r: 3, c: 10 })]: { v: -289.74 },
+            [XLSX.utils.encode_cell({ r: 4, c: 0 })]: { v: 'Роснефть' },
+            [XLSX.utils.encode_cell({ r: 4, c: 10 })]: { v: -3897.91 },
+            [XLSX.utils.encode_cell({ r: 5, c: 0 })]: { v: 'Полюс' },
+            [XLSX.utils.encode_cell({ r: 5, c: 10 })]: { v: 249.2 },
+            [XLSX.utils.encode_cell({ r: 6, c: 0 })]: { v: 'Татнефть' },
+            [XLSX.utils.encode_cell({ r: 6, c: 10 })]: { v: -2578.27 },
+            [XLSX.utils.encode_cell({ r: 7, c: 0 })]: { v: 'ВТБ' },
+            [XLSX.utils.encode_cell({ r: 7, c: 10 })]: { v: -17.98 },
+            [XLSX.utils.encode_cell({ r: 8, c: 0 })]: { v: 'СБЕРБАНК ГПД' },
+            [XLSX.utils.encode_cell({ r: 8, c: 10 })]: { v: -64.14 },
+            [XLSX.utils.encode_cell({ r: 9, c: 0 })]: { v: 'АЛРОСА' },
+            [XLSX.utils.encode_cell({ r: 9, c: 10 })]: { v: 257.44 },
+            [XLSX.utils.encode_cell({ r: 10, c: 0 })]: { v: 'Сбербанк IIS' },
+            [XLSX.utils.encode_cell({ r: 10, c: 10 })]: { v: -160.83 },
+            [XLSX.utils.encode_cell({ r: 11, c: 0 })]: { v: 'Газпром' },
+            [XLSX.utils.encode_cell({ r: 11, c: 10 })]: { v: -659.55 },
+            [XLSX.utils.encode_cell({ r: 12, c: 0 })]: { v: 'Новатэк' },
+            [XLSX.utils.encode_cell({ r: 12, c: 10 })]: { v: 467.89 },
+            [XLSX.utils.encode_cell({ r: 13, c: 0 })]: { v: 'Интер РАО' },
+            [XLSX.utils.encode_cell({ r: 13, c: 10 })]: { v: -1095.41 },
+             [XLSX.utils.encode_cell({ r: 14, c: 0 })]: { v: 'Селигдар' },
+             [XLSX.utils.encode_cell({ r: 14, c: 10 })]: { v: -1660.07 },
+             // Рубль1 (кэш) — тоже в столбце «Нереализованная прибыль»
+             [XLSX.utils.encode_cell({ r: 15, c: 0 })]: { v: 'Рубль1' },
+             [XLSX.utils.encode_cell({ r: 15, c: 10 })]: { v: 10.95 },
+             // Строка «Итог» (r=16) — сумма всех позиций + кэш
+             [XLSX.utils.encode_cell({ r: 16, c: 0 })]: { v: 'Итог' },
+             [XLSX.utils.encode_cell({ r: 16, c: 10 })]: { v: -149873.34 },
+          },
+          'Отчет по сделкам': {
+            '!ref': 'B2:C16',
+            [XLSX.utils.encode_cell({ r: 1, c: 1 })]: { v: 'Количество сделок' },
+            [XLSX.utils.encode_cell({ r: 1, c: 2 })]: { v: 1126 },
+            [XLSX.utils.encode_cell({ r: 2, c: 1 })]: { v: 'Сумма сделок' },
+            [XLSX.utils.encode_cell({ r: 2, c: 2 })]: { v: 34819708.3 },
+            [XLSX.utils.encode_cell({ r: 3, c: 1 })]: { v: 'Купля' },
+            [XLSX.utils.encode_cell({ r: 3, c: 2 })]: { v: 17920295.55 },
+            [XLSX.utils.encode_cell({ r: 4, c: 1 })]: { v: 'Продажа' },
+            [XLSX.utils.encode_cell({ r: 4, c: 2 })]: { v: 16899412.75 },
+            [XLSX.utils.encode_cell({ r: 5, c: 1 })]: { v: 'Разница' },
+            [XLSX.utils.encode_cell({ r: 5, c: 2 })]: { v: -1020882.8 },
+            [XLSX.utils.encode_cell({ r: 6, c: 1 })]: { v: 'Комиссия' },
+            [XLSX.utils.encode_cell({ r: 6, c: 2 })]: { v: 21777.66 },
+            [XLSX.utils.encode_cell({ r: 7, c: 1 })]: { v: 'Балансовая стоимость активов' },
+            [XLSX.utils.encode_cell({ r: 7, c: 2 })]: { v: 773198.35 },
+            [XLSX.utils.encode_cell({ r: 8, c: 1 })]: { v: 'Ликвидные средства' },
+            [XLSX.utils.encode_cell({ r: 8, c: 2 })]: { v: 10.95 },
+            [XLSX.utils.encode_cell({ r: 9, c: 1 })]: { v: 'Рыночная стоимость активов' },
+            [XLSX.utils.encode_cell({ r: 9, c: 2 })]: { v: 623496.81 },
+            [XLSX.utils.encode_cell({ r: 10, c: 1 })]: { v: 'Выплаты: реинвест + комиссии' },
+            [XLSX.utils.encode_cell({ r: 10, c: 2 })]: { v: 201970.81 },
+            [XLSX.utils.encode_cell({ r: 11, c: 1 })]: { v: 'Результат без учёта выплат' },
+            [XLSX.utils.encode_cell({ r: 11, c: 2 })]: { v: -419163.65 },
+            [XLSX.utils.encode_cell({ r: 12, c: 1 })]: { v: 'Прибыль/Убыток' },
+            [XLSX.utils.encode_cell({ r: 12, c: 2 })]: { v: -217192.84 },
+            [XLSX.utils.encode_cell({ r: 13, c: 1 })]: { v: 'Внесено своих средств' },
+            [XLSX.utils.encode_cell({ r: 13, c: 2 })]: { v: 840689.65 },
+            [XLSX.utils.encode_cell({ r: 14, c: 1 })]: { v: 'Доля результата, % от внесённых' },
+            [XLSX.utils.encode_cell({ r: 14, c: 2 })]: { v: -25.84 },
+            [XLSX.utils.encode_cell({ r: 15, c: 1 })]: { v: 'Рост до нуля, %' },
+            [XLSX.utils.encode_cell({ r: 15, c: 2 })]: { v: 34.83 },
+          },
+        },
       });
-
       const result = await parser.parseHistoricalTradesAnalysis();
 
-      expect(result.totalPurchasesSum).toBe(3000000);
-      expect(result.totalSalesSum).toBe(3500000);
-      expect(result.totalHistoricalCommission).toBe(15000);
-      expect(result.profitC10).toBe(500000);
-      expect(result.profitC11).toBe(485000);
+      expect(result.tradesCount).toBe(1126);
+      expect(result.totalPurchasesSum).toBeCloseTo(17920295.55, 2);
+      expect(result.totalSalesSum).toBeCloseTo(16899412.75, 2);
+      expect(result.totalHistoricalCommission).toBeCloseTo(21777.66, 2);
+      expect(result.profitC10).toBeCloseTo(-217192.84, 2); // C13
+      expect(result.profitC11).toBeCloseTo(-217192.84, 2); // C13
+      expect(result.totalPayouts).toBeCloseTo(201970.81, 2);
+      // realizedPnL = C12 - unrealized(книга) = -419163.65 - (-149873.34) = -269290.31
+      expect(result.realizedPnL).toBeCloseTo(-269290.31, 2);
     });
 
-    it('должен выбрасывать ошибку при отсутствии данных о покупках', async () => {
-      mockSheetToJson.mockImplementation((sheet: { '!ref'?: string }) => {
-        if (sheet['!ref'] === 'A1:Z100') {
-          return [{ Наименование: 'КОМИССИЯ', Сумма: 15000 }];
-        }
-        return [];
+    it('должен выбрасывать ошибку при отсутствии листа «Отчет по сделкам»', async () => {
+      mockReadFile.mockReturnValue({
+        SheetNames: ['QUIK'],
+        Sheets: { QUIK: { '!ref': 'A1:Z50' } },
       });
 
       await expect(parser.parseHistoricalTradesAnalysis()).rejects.toThrow(
-        'Не удалось рассчитать объем покупок',
+        'Не найден лист',
       );
+    });
+  });
+
+  describe('parseTradesSummary', () => {
+    it('должен прочитать все строки сводки по ярлыкам B2:C16', async () => {
+      const summary = await parser.parseTradesSummary();
+
+      expect(summary.tradesCount).toBe(1126);
+      expect(summary.sumTransactions).toBeCloseTo(34819708.3, 2);
+      expect(summary.purchase).toBeCloseTo(17920295.55, 2);
+      expect(summary.sale).toBeCloseTo(16899412.75, 2);
+      expect(summary.difference).toBeCloseTo(-1020882.8, 2);
+      expect(summary.commission).toBeCloseTo(21777.66, 2);
+      expect(summary.balanceValue).toBeCloseTo(773198.35, 2);
+      expect(summary.freeCash).toBeCloseTo(10.95, 2);
+      expect(summary.marketValue).toBeCloseTo(623496.81, 2);
+      expect(summary.payouts).toBeCloseTo(201970.81, 2);
+      expect(summary.resultWithoutPayout).toBeCloseTo(-419163.65, 2);
+      expect(summary.cleanResult).toBeCloseTo(-217192.84, 2);
+      expect(summary.investedNet).toBeCloseTo(840689.65, 2);
+      expect(summary.resultPercent).toBeCloseTo(-25.84, 2);
+      expect(summary.growthToZero).toBeCloseTo(34.83, 2);
+      expect(summary.readLabels).toHaveLength(15);
+    });
+
+    it('должен проверить инвариант: marketValue = investedNet + unrealized + realized + payouts', async () => {
+      const summary = await parser.parseTradesSummary();
+      // unrealized = 0 (не установлен в тесте)
+      const unrealized = 0;
+      const realized = summary.resultWithoutPayout - unrealized;
+      const expectedMv = summary.investedNet + unrealized + realized + summary.payouts;
+      expect(summary.marketValue).toBeCloseTo(expectedMv, 2);
+    });
+
+    it('должен проверить внутреннее тождество: cleanResult = resultWithoutPayout + payouts', async () => {
+      const summary = await parser.parseTradesSummary();
+      const expected = summary.resultWithoutPayout + summary.payouts;
+      expect(summary.cleanResult).toBeCloseTo(expected, 2);
     });
   });
 

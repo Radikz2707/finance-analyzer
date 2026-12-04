@@ -400,6 +400,25 @@ export class ScenarioAgent extends AgentBase {
           'note="теоретический, не учитывает политику no-sell"',
       );
       scenarios.push(optimized);
+    } else {
+      // S3 заглушка: нет оптимизированных изменений (нет концентраций >15% с убытком)
+      scenarios.push({
+        id: 'S3_optimized',
+        title: 'Оптимизированный — нет изменений',
+        changes: [],
+        structureDeviationPct: baselineDeviation,
+        projectedUnrealizedPnL: baselinePnL,
+        realizedPnLRub: 0,
+        totalPnLRub: baselinePnL,
+        pnlDeltaVsBaselineRub: 0,
+        structureImproved: false,
+        estimatedRealizedTaxRub: 0,
+        pnlCalculationStatus: this.calcPnlStatus(assets, []),
+        fundingStatus: 'SUFFICIENT',
+        remainingCashRub: freeCash,
+        verdict: 'NEUTRAL',
+        rationale: 'Оптимизированный сценарий: нет концентраций >15% с отрицательным P&L для снижения.',
+      });
     }
 
     // S4: Гибкий — докупка дефицита. Название и rationale строятся по
@@ -422,6 +441,31 @@ export class ScenarioAgent extends AgentBase {
         title: 'Гибкий — докупка дефицита с продажей прибыльных позиций',
         changes: [],
         rationale: 'Гибкий сценарий: нет достаточного финансирования для изменений.',
+      });
+    } else {
+      // S4 заглушка: нет кандидатов на покупку или бюджет ниже порога
+      const buyCandidates = assets
+        .filter((a) => a.status === 'BUY' || (a.deficitRub != null && a.deficitRub > 0))
+        .sort((a, b) => (b.deficitRub ?? 0) - (a.deficitRub ?? 0));
+      const budgetReason = buyCandidates.length === 0
+        ? 'Нет активов со статусом BUY и дефицитом.'
+        : `Бюджет ${Math.round(freeCash).toLocaleString('ru-RU')} ₽ ниже порога ${Math.round(this.minBudgetRub).toLocaleString('ru-RU')} ₽; прибыльные позиции для продажи отсутствуют или заблокированы.`;
+      scenarios.push({
+        id: 'S4_flexible',
+        title: 'Гибкий — нет достаточного финансирования',
+        changes: [],
+        structureDeviationPct: baselineDeviation,
+        projectedUnrealizedPnL: baselinePnL,
+        realizedPnLRub: 0,
+        totalPnLRub: baselinePnL,
+        pnlDeltaVsBaselineRub: 0,
+        structureImproved: false,
+        estimatedRealizedTaxRub: 0,
+        pnlCalculationStatus: this.calcPnlStatus(assets, []),
+        fundingStatus: 'INSUFFICIENT',
+        remainingCashRub: freeCash,
+        verdict: 'NEUTRAL',
+        rationale: `Гибкий сценарий: ${budgetReason}`,
       });
     }
 

@@ -27,11 +27,16 @@
     "ses_e63f862aaffepPN8LmWcUGul0n": {
       "worktreeId": null,
       "createdAt": "2026-11-02T11:31:47.187Z"
+    },
+    "ses_dde61620affeJt2cF41epyalaE": {
+      "worktreeId": null,
+      "createdAt": "2026-11-28T10:06:12.993Z"
     }
   },
   "tabOrder": {
     "local": [
-      "ses_e63f862aaffepPN8LmWcUGul0n"
+      "ses_e63f862aaffepPN8LmWcUGul0n",
+      "ses_dde61620affeJt2cF41epyalaE"
     ]
   },
   "worktreeOrder": [

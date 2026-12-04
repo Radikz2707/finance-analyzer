@@ -399,7 +399,9 @@ export class XlsxParserModule {
   private cachedIisOrdersSum: number = 0;
   private cachedBrokerOrdersSum: number = 0;
   private cachedFreeCashFromQuikSheet: number = 0;
-  private cachedInvestedFunds: number = 0;
+  public cachedTotalUnrealizedPnL: number = 0;
+  public cachedTotalMarketValue: number = 0;
+  public cachedTotalPayouts: number = 0;
   public parsedActiveOrders: QuikOrder[] = [];
   private nameToTickerMap: Record<string, string> = {};
   private startDate: Date = new Date();
@@ -2794,82 +2796,22 @@ export class XlsxParserModule {
     }
 
     // 2. freeCash и totalBalance берём из листа «Отчет по сделкам»
-    const reportSheet = this.workbook?.Sheets[config.TRADES_SHEET_NAME];
     let freeCash: number | undefined;
     let totalBalance: number | undefined;
     let totalLiquidationValue: number | undefined;
 
-    if (reportSheet && reportSheet['!ref']) {
-      const reportRows =
-        XLSX.utils.sheet_to_json<Record<string, unknown>>(reportSheet);
-
-      // Пробуем найти по заголовкам
-      for (const row of reportRows) {
-        const name = String(
-          this.findColumnValue(row, [
-            'Наименование',
-            'Название',
-            'Наименование операции',
-            'Инструмент',
-          ]),
-        )
-          .trim()
-          .toUpperCase();
-        const value = this.parseValue(
-          this.findColumnValue(row, [
-            'Сумма',
-            'Значение',
-            'Стоимость',
-            'Сумма, руб',
-            'Сумма руб',
-          ]),
-        );
-
-        if (name.includes('ЛИКВИДН') && name.includes('СРЕДСТВ')) {
-          freeCash = value;
-          console.log(
-            `[CASH_SOURCE_PARSE] Found in "Отчет по сделкам": name="${name}" value=${value}`,
-          );
-        } else if (
-          name.includes('ИТОГО АКТИВ') ||
-          name.includes('ВСЕГО АКТИВ')
-        ) {
-          totalBalance = value;
-        } else if (name.includes('ВНЕШ') || name.includes('ВЛОЖЕН')) {
-          this.cachedInvestedFunds = value;
-        }
-      }
-
-      // Fallback: ищем по __EMPTY ключам (без заголовков)
-      if (
-        (freeCash === undefined || freeCash === 0) &&
-        totalBalance === undefined
-      ) {
-        for (const row of reportRows) {
-          if (!row) continue;
-          const rowKeys = Object.keys(row);
-          // Ищем строку с __EMPTY содержащим "ЛИКВИДН" или "ИТОГО"
-          for (const key of rowKeys) {
-            const valStr = String(row[key] ?? '').toUpperCase();
-            if (valStr.includes('ЛИКВИДН') && valStr.includes('СРЕДСТВ')) {
-              // Ищем значение в соседнем столбце
-              const idx = rowKeys.indexOf(key);
-              const valKey = rowKeys[idx + 1];
-              if (valKey)
-                freeCash = this.parseValue(row[valKey as keyof typeof row]);
-            }
-            if (
-              valStr.includes('ИТОГО АКТИВ') ||
-              valStr.includes('ВСЕГО АКТИВ')
-            ) {
-              const idx = rowKeys.indexOf(key);
-              const valKey = rowKeys[idx + 1];
-              if (valKey)
-                totalBalance = this.parseValue(row[valKey as keyof typeof row]);
-            }
-          }
-        }
-      }
+    try {
+      const summary = await this.parseTradesSummary();
+      freeCash = summary.freeCash;
+      totalBalance = summary.balanceValue;
+      totalLiquidationValue = summary.marketValue;
+      this.cachedTotalMarketValue = summary.marketValue;
+      console.log(
+        `[CASH_SOURCE_PARSE] Found in "Отчет по сделкам": freeCash=${freeCash} totalBalance=${totalBalance}`,
+      );
+    } catch {
+      // Сводка не прочитана — freeCash/totalBalance останутся undefined
+      // ниже будет QUIK fallback
     }
 
     // Fallback: если не нашли в «Отчете по сделкам», ищем в QUIK
@@ -3020,145 +2962,246 @@ export class XlsxParserModule {
   }
 
   /**
-   * Динамический парсинг объема лично внесенных средств по имени категории
-   * Если данные не найдены — выбрасывает ошибку
-   */
+    * Чтение нереализованной прибыли из листа QUIK — строка «Итог»,
+    * столбец «Нереализованная прибыль».
+    * НЕ вычислять! Читать из книги.
+    * Столбец ищется ПО ЗАГОЛОВКУ (строка 1), строка — по значению первой колонки.
+    */
+   public async parseUnrealizedPnLFromBook(): Promise<number> {
+     await this.loadWorkbook();
+     if (!this.workbook) return 0;
+
+     // 1. Найти QUIK-лист
+     const quikSheetName = this.workbook.SheetNames.find(
+       (n) => n === config.QUIK_SHEET_NAME,
+     );
+     if (!quikSheetName) {
+       throw new Error(
+         '[UNREALIZED] Не найден QUIK-лист для чтения нереализованной прибыли.',
+       );
+     }
+     const sheet = this.workbook.Sheets[quikSheetName];
+     if (!sheet || !sheet['!ref']) {
+       throw new Error(
+         '[UNREALIZED] QUIK-лист пуст или не имеет диапазона.',
+       );
+     }
+
+     const range = XLSX.utils.decode_range(sheet['!ref']);
+
+     // 2. Найти столбец «НЕРЕАЛИЗОВАННАЯ ПРИБЫЛЬ» по заголовку (строка 1)
+     let targetCol = -1;
+     let targetColLetter = '';
+     for (let c = range.s.c; c <= range.e.c; c++) {
+       const cell = sheet[XLSX.utils.encode_cell({ r: 0, c })];
+       const header = cell?.v;
+       if (typeof header === 'string') {
+         const norm = header.trim().replace(/ё/g, 'е').toUpperCase();
+         if (norm.includes('НЕРЕАЛИЗОВАН')) {
+           targetCol = c;
+           targetColLetter = XLSX.utils.encode_cell({ r: 0, c }).replace(/[0-9]/g, '');
+           break;
+         }
+       }
+     }
+
+     if (targetCol < 0) {
+       throw new Error(
+         '[UNREALIZED] Столбец «Нереализованная прибыль» не найден в QUIK-листе — ' +
+           'заголовок не найден ни в одной колонке строки 1.',
+       );
+     }
+
+     // 3. Найти строку «Итог» в первой колонке (Инструмент)
+     let totalRow = -1;
+     for (let r = range.s.r + 1; r <= range.e.r; r++) {
+       const cell = sheet[XLSX.utils.encode_cell({ r, c: 0 })];
+       const name = cell?.v;
+       if (typeof name === 'string') {
+         const norm = name.trim().replace(/ё/g, 'е').toUpperCase();
+         if (norm === 'ИТОГ') {
+           totalRow = r;
+           break;
+         }
+       }
+     }
+
+     if (totalRow < 0) {
+       throw new Error(
+         '[UNREALIZED] Строка «Итог» не найдена в первой колонке QUIK-листа.',
+       );
+     }
+
+     // 4. Прочитать ячейку пересечения (Итог × Нереализованная прибыль)
+     const totalCell = sheet[XLSX.utils.encode_cell({ r: totalRow, c: targetCol })];
+     const totalValue = this.parseValue(totalCell?.v);
+
+     console.log(
+       '[UNREALIZED-TOTAL] column=' + targetColLetter +
+       ' totalRow=' + totalRow +
+       ' total=' + totalValue.toFixed(2),
+     );
+
+     // 5. Перекрёстная проверка: суммируем столбец по строкам инструментов
+     let sumUnrealized = 0;
+     let rowsProcessed = 0;
+
+     for (let r = range.s.r + 1; r < totalRow; r++) {
+       const cell = sheet[XLSX.utils.encode_cell({ r, c: targetCol })];
+       if (cell?.v !== undefined && cell?.v !== null) {
+         const val = this.parseValue(cell.v);
+         sumUnrealized += val;
+         rowsProcessed++;
+       }
+     }
+
+     console.log(
+       '[UNREALIZED-SUM] sum=' + sumUnrealized.toFixed(2) +
+       ' rows=' + rowsProcessed,
+     );
+
+       // 6. Проверка расхождения: суммируем все строки включая Рубль1 —
+       // сумма обязана совпасть с «Итог» до копейки
+       const diff = Math.abs(sumUnrealized - totalValue);
+       if (diff > 0.01) {
+         throw new Error(
+           '[UNREALIZED] Расхождение сумм: столбец=' + sumUnrealized.toFixed(2) +
+           '₽, Итог=' + totalValue.toFixed(2) + '₽, разница=' + diff.toFixed(2) + '₽',
+         );
+      }
+
+     return totalValue;
+   }
+
+   /**
+    * Чтение сводки «Отчет по сделкам» по точной карте ячеек B2:C16.
+    * Итерация по координатам, сопоставление «ярлык из B → значение из C».
+    * Непрочитанный ярлык → ошибка с названием строки.
+    */
+   public async parseTradesSummary(): Promise<config.TradesSummary> {
+     await this.loadWorkbook();
+
+     const sheet = this.workbook?.Sheets[config.TRADES_SHEET_NAME];
+     if (!sheet || !sheet['!ref']) {
+       throw new Error(
+         `Не найден лист «${config.TRADES_SHEET_NAME}» для чтения сводки.`,
+       );
+     }
+
+      const labelCol = config.TRADES_SHEET_LABEL_COLUMN; // 'B'
+     const valueCol = config.TRADES_SHEET_VALUE_COLUMN; // 'C'
+     const startRow = config.TRADES_SHEET_RANGE_START_ROW; // 2
+     const endRow = config.TRADES_SHEET_RANGE_END_ROW; // 16
+
+     // Определяем 0-based индексы столбцов
+     const labelColIdx = XLSX.utils.decode_col(labelCol);
+     const valueColIdx = XLSX.utils.decode_col(valueCol);
+
+      // Карта: нормализованный ярлык → значение
+      const labelMap = new Map<string, number>();
+      const rawLabels: string[] = [];
+
+      for (let r = startRow; r <= endRow; r++) {
+        const labelCell = sheet[XLSX.utils.encode_cell({ r: r - 1, c: labelColIdx })];
+        const valueCell = sheet[XLSX.utils.encode_cell({ r: r - 1, c: valueColIdx })];
+
+         const labelRaw = labelCell?.v;
+         if (labelRaw === undefined || labelRaw === null) {
+           // Пустая строка в столбце B — пропускаем
+           continue;
+         }
+
+         const labelRawStr = String(labelRaw).trim();
+         if (!labelRawStr) {
+           // Пустой ярлык (пустая строка) — пропускаем
+           continue;
+         }
+
+         // Нормализация: Ё→Е + верхний регистр (toUpperCase НЕ заменяет Ё→Е)
+         const labelNorm = labelRawStr.replace(/ё/g, 'е').toUpperCase();
+         rawLabels.push(labelRawStr);
+
+        const value = this.parseValue(valueCell?.v);
+        labelMap.set(labelNorm, value);
+      }
+
+      // DEBUG: вывести все прочитанные ярлыки для диагностики
+      console.log(
+        '[TRADES-SUMMARY] Прочитано строк: ' + rawLabels.length +
+        ' | Ярлыки: [' + rawLabels.join(', ') + ']',
+      );
+      console.log(
+        '[TRADES-SUMMARY] labelMap: [' +
+          [...labelMap.entries()].map(([k, v]) => `${k}=${v}`).join(', ') +
+          ']',
+      );
+
+      // Извлекаем значения по ярлыкам
+      const readLabels: string[] = [];
+
+      const getOrFail = (
+        labelConst: string,
+        rowName: string,
+      ): number => {
+        // Нормализуем константу так же, как прочитанный ярлык
+        const normConst = labelConst.replace(/ё/g, 'е').toUpperCase();
+        const val = labelMap.get(normConst);
+        if (val === undefined) {
+          throw new Error(
+            `Сводка: не прочитан ярлык «${rowName}» (ожидалось в столбце B, строка ${startRow}–${endRow}). ` +
+              `Нормализованная константа: «${normConst}». Найдено ярлыков: ${[...labelMap.keys()].join(', ')}.`,
+          );
+        }
+        readLabels.push(rowName);
+        return val;
+      };
+
+      return {
+        tradesCount: getOrFail(config.TRADES_LABEL_TRADE_COUNT, 'Количество сделок'),
+        sumTransactions: getOrFail(config.TRADES_LABEL_SUM_TRANSACTIONS, 'Сумма сделок'),
+        purchase: getOrFail(config.TRADES_LABEL_PURCHASE, 'Купля'),
+        sale: getOrFail(config.TRADES_LABEL_SALE, 'Продажа'),
+        difference: getOrFail(config.TRADES_LABEL_DIFFERENCE, 'Разница'),
+        commission: getOrFail(config.TRADES_LABEL_COMMISSION, 'Комиссия'),
+        balanceValue: getOrFail(config.TRADES_LABEL_BALANCE_VALUE, 'Балансовая стоимость активов'),
+        freeCash: getOrFail(config.TRADES_LABEL_FREE_CASH, 'Ликвидные средства'),
+        marketValue: getOrFail(config.TRADES_LABEL_MARKET_VALUE, 'Рыночная стоимость активов'),
+        payouts: getOrFail(config.TRADES_LABEL_PAYOUTS, 'Выплаты: реинвест + комиссии'),
+        resultWithoutPayout: getOrFail(config.TRADES_LABEL_RESULT_BEFORE_PAYOUT, 'Результат без учёта выплат'),
+        cleanResult: getOrFail(config.TRADES_LABEL_CLEAN_RESULT, 'Прибыль/Убыток'),
+        investedNet: getOrFail(config.TRADES_LABEL_INVESTED_NET, 'Внесено своих средств'),
+        resultPercent: getOrFail(config.TRADES_LABEL_RESULT_PERCENT, 'Доля результата, % от внесённых'),
+        growthToZero: getOrFail(config.TRADES_LABEL_GROWTH_TO_ZERO, 'Рост до нуля, %'),
+        readLabels,
+      };
+   }
+
+   /**
+    * Динамический парсинг объема лично внесенных средств по имени категории
+    * Если данные не найдены — выбрасывает ошибку
+    */
   public async parseInvestedFunds(): Promise<{ totalNet: number }> {
-    await this.loadWorkbook();
-
-    // 1. Ищем строку "Внесено своих средств" на листе «Отчет по сделкам»
-    const reportSheet = this.workbook?.Sheets[config.TRADES_SHEET_NAME];
-    if (reportSheet && reportSheet['!ref']) {
-      const reportRows =
-        XLSX.utils.sheet_to_json<Record<string, unknown>>(reportSheet);
-      for (const row of reportRows) {
-        const name = String(
-          this.findColumnValue(row, [
-            'Наименование',
-            'Название',
-            'Наименование операции',
-            'Инструмент',
-          ]),
-        )
-          .trim()
-          .toUpperCase();
-        const value = this.parseValue(
-          this.findColumnValue(row, [
-            'Сумма',
-            'Значение',
-            'Стоимость',
-            'Сумма, руб',
-            'Сумма руб',
-          ]),
-        );
-
-        if (name.includes('ВНЕС') && name.includes('СРЕДСТВ')) {
-          if (value > 0) {
-            return { totalNet: value };
-          }
-        }
-      }
-
-      // Fallback: ищем по __EMPTY ключам
-      for (const row of reportRows) {
-        const parsed = this.parseEmptyRow(row);
-        if (!parsed) continue;
-        const nameStr = parsed.name.toUpperCase();
-
-        if (nameStr.includes('ВНЕС') && nameStr.includes('СРЕДСТВ')) {
-          if (parsed.value > 0) {
-            return { totalNet: parsed.value };
-          }
-        }
-      }
-    }
-
-    // 2. Если не нашли — используем кэш из parseMacroGoals
-    if (this.cachedInvestedFunds > 0) {
-      return { totalNet: this.cachedInvestedFunds };
-    }
-
-    // 2. Если не нашли — считаем totalNet как сумму балансовых стоимостей всех позиций из QUIK
-    const quikSheet = this.workbook?.Sheets[config.QUIK_SHEET_NAME];
-    if (!quikSheet || !quikSheet['!ref']) {
-      throw new Error(
-        'Не найден лист «' +
-          config.QUIK_SHEET_NAME +
-          '» для расчета вложенных средств.',
-      );
-    }
-
-    const range = XLSX.utils.decode_range(quikSheet['!ref']);
-    let totalNet = 0;
-
-    for (let row = range.s.r + 1; row <= range.e.r; row++) {
-      const nameCell = quikSheet[XLSX.utils.encode_cell({ r: row, c: 3 })];
-      const name =
-        nameCell && nameCell.v !== undefined ? String(nameCell.v).trim() : '';
-
-      // Пропускаем служебные строки
-      if (
-        !name ||
-        config.EXCLUDED_ROW_KEYWORDS.some((kw) =>
-          name.toUpperCase().includes(kw),
-        )
-      )
-        continue;
-
-      // Пропускаем строку "Рубль" — это свободный кэш, не инвестиция
-      if (config.FREE_CASH_ROW_KEYWORDS.some((kw) => name === kw)) continue;
-
-      // Ищем столбец с балансовой ценой (цена входа)
-      let balancePrice = 0;
-      for (let col = range.s.c; col <= range.e.c; col++) {
-        const cell = quikSheet[XLSX.utils.encode_cell({ r: row, c: col })];
-        if (cell && cell.v !== undefined) {
-          const headerCell =
-            quikSheet[XLSX.utils.encode_cell({ r: 0, c: col })];
-          const header =
-            headerCell && headerCell.v !== undefined
-              ? String(headerCell.v).toLowerCase()
-              : '';
-          if (
-            header.includes('балансов') ||
-            header.includes('цена входа') ||
-            header.includes('цена покупки') ||
-            header.includes('цена')
-          ) {
-            balancePrice = this.parseValue(cell.v);
-            break;
-          }
-        }
-      }
-
-      if (balancePrice > 0) {
-        totalNet += balancePrice;
-      }
-    }
-
-    if (totalNet === 0) {
-      throw new Error(
-        'Не удалось рассчитать вложенные средства. ' +
-          'Проверьте, что в столбце с заголовком "Балансовая цена" или "Цена входа" указаны значения для всех позиций.',
-      );
-    }
-
-    return { totalNet };
+    const summary = await this.parseTradesSummary();
+    return { totalNet: summary.investedNet };
   }
 
   /**
-   * Сквозной исторический анализ оборотов
+    * Сквозной исторический анализ оборотов
    * Читает данные напрямую из ячеек Excel по названиям строк
    */
-  public async parseHistoricalTradesAnalysis(): Promise<{
-    tradesCount: number;
-    totalPurchasesSum: number;
-    totalSalesSum: number;
-    totalWithdrawalsSum: number;
-    totalDepositsSum: number;
-    totalHistoricalCommission: number;
-    profitC10: number;
-    profitC11: number;
+    public async parseHistoricalTradesAnalysis(): Promise<{
+      tradesCount: number;
+      totalPurchasesSum: number;
+      totalSalesSum: number;
+      totalWithdrawalsSum: number;
+      totalDepositsSum: number;
+      totalHistoricalCommission: number;
+      marketValue: number;
+      totalUnrealizedPnL: number;
+      realizedPnL: number;
+      profitC10: number;
+     profitC11: number;
+     totalPayouts: number;
     averageMonthlyDeposit: number;
     anomalousDepositsTotal: number;
     currentMonthDeposits: number;
@@ -3169,25 +3212,38 @@ export class XlsxParserModule {
   }> {
     await this.loadWorkbook();
 
-    // 1. Читаем данные напрямую из листа «Отчет по сделкам»
-    const reportSheet = this.workbook?.Sheets[config.TRADES_SHEET_NAME];
-    let totalPurchasesSum: number | undefined;
-    let totalSalesSum: number | undefined;
-    let totalWithdrawalsSum: number = 0;
-    let totalDepositsSum: number = 0;
-    let totalHistoricalCommission: number | undefined;
-    let profitC10: number | undefined;
-    let profitC11: number | undefined;
-    let tradesCount: number | undefined;
-    let anomalousDepositsTotal: number = 0;
+    // 1. Читаем сводку по точной карте B2:C16
+    const summary = await this.parseTradesSummary();
+    const totalPurchasesSum = summary.purchase;
+    const totalSalesSum = summary.sale;
+    const totalHistoricalCommission = summary.commission;
+    const tradesCount = summary.tradesCount;
+    const profitC10 = summary.cleanResult;  // C13 — чистый итог
+    const profitC11 = summary.cleanResult;  // C13 — то же поле
+    const totalPayouts = summary.payouts;
+    const resultWithoutPayout = summary.resultWithoutPayout; // C12
 
-    // Парсим таблицу "Денежные средства" для получения точных сумм ввода/вывода и всех взносов
+    console.log(
+      '[XLSX-PARSER] resultWithoutPayout(C12)=' + resultWithoutPayout +
+      ' cleanResult(C13)=' + summary.cleanResult +
+      ' payouts(C11)=' + summary.payouts +
+      ' investedNet(C14)=' + summary.investedNet,
+    );
+
+    // 2. realizedPnL = C12 − unrealizedPnL (ЧИТАЕМ ИЗ КНИГИ, не вычисляем)
+    const unrealizedPnL = await this.parseUnrealizedPnLFromBook();
+    const realizedPnL = resultWithoutPayout - unrealizedPnL;
+
+    // 3. Парсим таблицу "Денежные средства" для сумм ввода/вывода
     const cashFlow = await this.parseCashFlowSheet();
     const currentMonthDeposits = cashFlow.currentMonthDeposits;
     const lastMonthDeposits = cashFlow.lastMonthDeposits;
     const currentYearDeposits = cashFlow.currentYearDeposits;
     const lastYearDeposits = cashFlow.lastYearDeposits;
     const allDeposits = cashFlow.allDeposits;
+
+    let totalWithdrawalsSum: number = 0;
+    let totalDepositsSum: number = 0;
 
     if (cashFlow.totalWithdrawals > 0) {
       totalWithdrawalsSum = cashFlow.totalWithdrawals;
@@ -3196,159 +3252,30 @@ export class XlsxParserModule {
       totalDepositsSum = cashFlow.totalDeposits;
     }
 
-    if (reportSheet && reportSheet['!ref']) {
-      const reportRows =
-        XLSX.utils.sheet_to_json<Record<string, unknown>>(reportSheet);
-      for (const row of reportRows) {
-        const name = String(
-          this.findColumnValue(row, [
-            'Наименование',
-            'Название',
-            'Наименование операции',
-            'Инструмент',
-          ]),
-        )
-          .trim()
-          .toUpperCase();
-        const value = this.parseValue(
-          this.findColumnValue(row, [
-            'Сумма',
-            'Значение',
-            'Стоимость',
-            'Сумма, руб',
-            'Сумма руб',
-          ]),
-        );
-
-        if (name.includes('КУПЛЯ') || name.includes('ПОКУПК')) {
-          totalPurchasesSum = value;
-        } else if (name.includes('ПРОДАЖ')) {
-          totalSalesSum = value;
-        } else if (
-          name.includes('ВЫВЕД') ||
-          name.includes('СНЯТИЕ') ||
-          name.includes('ВЫВОД')
-        ) {
-          totalWithdrawalsSum += value;
-        } else if (name.includes('КОМИССИ')) {
-          totalHistoricalCommission = value;
-        } else if (
-          name.includes('ТЕКУЩАЯ') &&
-          (name.includes('ПРИБЫЛЬ') || name.includes('УБЫТОК'))
-        ) {
-          profitC10 = value;
-        } else if (name.includes('ПРИБЫЛЬ/УБЫТОК')) {
-          profitC11 = value;
-        } else if (
-          config.TRADES_COUNT_KEYWORDS.some((kw) => name.includes(kw))
-        ) {
-          tradesCount = value;
-        }
-      }
-
-      // Fallback: ищем по __EMPTY ключам
-      for (const row of reportRows) {
-        const parsed = this.parseEmptyRow(row);
-        if (!parsed) continue;
-        const nameStr = parsed.name.toUpperCase();
-
-        if (nameStr.includes('КУПЛЯ') || nameStr.includes('ПОКУПК')) {
-          totalPurchasesSum = parsed.value;
-        } else if (nameStr.includes('ПРОДАЖ')) {
-          totalSalesSum = parsed.value;
-        } else if (nameStr.includes('КОМИССИ')) {
-          totalHistoricalCommission = parsed.value;
-        } else if (
-          nameStr.includes('ТЕКУЩАЯ') &&
-          (nameStr.includes('ПРИБЫЛЬ') || nameStr.includes('УБЫТОК'))
-        ) {
-          profitC10 = parsed.value;
-        } else if (nameStr.includes('ПРИБЫЛЬ/УБЫТОК')) {
-          profitC11 = parsed.value;
-        } else if (
-          config.TRADES_COUNT_KEYWORDS.some((kw) => nameStr.includes(kw))
-        ) {
-          tradesCount = parsed.value;
-        }
-      }
-    }
-
-    // Определяем startDate — первый новый взнос после 23.12.2021
-    // 23.12.2021 — это перенос из старой таблицы, не учитываем
+    // 4. Определяем startDate — первый новый взнос после 23.12.2021
     const firstValidDepositDate = allDeposits.find(
       (d) => d.date > new Date(2021, 11, 23),
     );
     if (firstValidDepositDate) {
       this.startDate = firstValidDepositDate.date;
     } else {
-      // Fallback: если нет новых взносов, используем текущую дату
       this.startDate = new Date();
     }
 
-    // Если не нашли в «Отчете по сделкам» — считаем из QUIK
-    if (totalPurchasesSum === undefined || totalSalesSum === undefined) {
-      // silent
-
-      const quikSheet = this.workbook?.Sheets[config.QUIK_SHEET_NAME];
-      if (!quikSheet || !quikSheet['!ref']) {
-        throw new Error(
-          'Не найден лист «' +
-            config.QUIK_SHEET_NAME +
-            '» для расчета исторических данных.',
-        );
-      }
-
-      const quikRows =
-        XLSX.utils.sheet_to_json<Record<string, unknown>>(quikSheet);
-
-      let purchasesSum = 0;
-      let salesSum = 0;
-
-      for (const row of quikRows) {
-        const name = String(row['Инструмент'] || '').trim();
-
-        if (
-          !name ||
-          config.EXCLUDED_ROW_KEYWORDS.some((kw) =>
-            name.toUpperCase().includes(kw),
-          )
-        )
-          continue;
-
-        if (config.FREE_CASH_ROW_KEYWORDS.some((kw) => name === kw)) continue;
-
-        const balancePrice = this.parseValue(row['Балансовая цена']);
-        const liquidationPrice = this.parseValue(row['Ликвидационная цена']);
-
-        if (balancePrice > 0) {
-          purchasesSum += balancePrice;
-        }
-        if (liquidationPrice > 0) {
-          salesSum += liquidationPrice;
-        }
-      }
-
-      if (totalPurchasesSum === undefined) totalPurchasesSum = purchasesSum;
-      if (totalSalesSum === undefined) totalSalesSum = salesSum;
-      if (profitC10 === undefined) profitC10 = salesSum - purchasesSum;
-
-      // silent — trades summary
-    }
-
-    if (totalPurchasesSum === undefined || totalPurchasesSum === 0) {
+    // 5. Валидация: покупки и продажи обязаны быть
+    if (totalPurchasesSum === 0) {
       throw new Error('Не удалось рассчитать объем покупок.');
     }
-    if (totalSalesSum === undefined || totalSalesSum === 0) {
+    if (totalSalesSum === 0) {
       throw new Error('Не удалось рассчитать объем продаж.');
     }
 
-    // Если profitC10 не найден в Excel — грубая оценка
-    if (profitC10 === undefined) {
-      profitC10 = totalSalesSum - totalPurchasesSum;
-    }
+    // 6. Кэшируем payouts для гейта
+    this.cachedTotalPayouts = totalPayouts;
 
     // Рассчитываем averageMonthlyDeposit и anomalousDepositsTotal
     // averageMonthlyDeposit = (totalDepositsSum - anomalousDepositsTotal) / months
+    let anomalousDepositsTotal: number = 0;
     const monthsSinceStart = Math.max(
       1,
       Math.floor(
@@ -3387,8 +3314,12 @@ export class XlsxParserModule {
       totalWithdrawalsSum,
       totalDepositsSum,
       totalHistoricalCommission: totalHistoricalCommission || 0,
+      marketValue: summary.marketValue,
+      totalUnrealizedPnL: unrealizedPnL,
+      realizedPnL,
       profitC10,
-      profitC11: profitC11 || 0,
+      profitC11,
+      totalPayouts,
       averageMonthlyDeposit: Math.round(averageMonthlyDeposit),
       anomalousDepositsTotal,
       currentMonthDeposits,
@@ -3624,32 +3555,7 @@ export class XlsxParserModule {
   }
 
   /**
-   * Универсальный поиск по __EMPTY ключам в строке.
-   * Возвращает { name: string, value: number } для каждой строки.
-   */
-  private parseEmptyRow(row: Record<string, unknown>): {
-    name: string;
-    value: number;
-  } | null {
-    if (!row) return null;
-    const rowKeys = Object.keys(row);
-    const emptyKey = rowKeys.find((k) => k.toLowerCase() === '__empty');
-    if (!emptyKey) return null;
-
-    const nameVal = String(row[emptyKey as keyof typeof row] ?? '').trim();
-    // Ищем первое значение в другом __EMPTY_ ключах
-    const valueKey = rowKeys.find(
-      (k) => k.toLowerCase().startsWith('__empty') && k !== emptyKey,
-    );
-    const value = valueKey
-      ? this.parseValue(row[valueKey as keyof typeof row])
-      : 0;
-
-    return { name: nameVal, value };
-  }
-
-  /**
-   * Парсинг булева значения из Excel-колонки по нескольким возможным именам.
+    * Парсинг булева значения из Excel-колонки по нескольким возможным именам.
    * Поддерживает: true/false, 1/0, TRUE/FALSE, да/нет, yes/no
    * Default: false если колонка отсутствует.
    */
@@ -3738,7 +3644,6 @@ export class XlsxParserModule {
     this.cachedIisOrdersSum = 0;
     this.cachedBrokerOrdersSum = 0;
     this.cachedFreeCashFromQuikSheet = 0;
-    this.cachedInvestedFunds = 0;
     this.parsedActiveOrders = [];
     this.nameToTickerMap = {};
     // bondReferenceData НЕ очищается — BondMarketData передаётся в AI

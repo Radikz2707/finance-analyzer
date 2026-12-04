@@ -412,6 +412,7 @@ export class AiAgent extends AgentBase {
       macro: data.macroGoals,
       assetsAnalysis: portfolioAnalysis.assetsAnalysis,
       freeStocksPoolPercent: 0,
+      financialReconciliation: analysis.financialReconciliation,
     };
 
     // Реальные доли акций и облигаций из анализа портфеля
@@ -1111,37 +1112,53 @@ export class AiAgent extends AgentBase {
 
     // Извлекаем portfolioSummary из aiClientResult
     const portfolioSummary = aiClientResult.portfolioSummary;
+    // Type guard: portfolioSummary ДОЛЖЕН быть строкой.
+    // Если модель вернула объект (например, распарсенный JSON целиком) —
+    // превращаем в пустую строку + WARNING в лог.
+    let safePortfolioSummary: string | undefined;
+    if (typeof portfolioSummary === 'string') {
+      safePortfolioSummary = portfolioSummary;
+    } else if (portfolioSummary !== undefined && portfolioSummary !== null) {
+      this.log.warn(
+        `[AiAgent] portfolioSummary имеет неверный тип ${typeof portfolioSummary} ` +
+          `(ожидалась string). Замещаю пустой строкой. Фактическое значение: ${JSON.stringify(portfolioSummary).substring(0, 300)}`,
+      );
+      safePortfolioSummary = '';
+    } else {
+      safePortfolioSummary = undefined;
+    }
+
     console.log(
       '[AiAgent] aiClientResult.portfolioSummary type:',
-      typeof portfolioSummary,
+      typeof safePortfolioSummary,
     );
     console.log(
       '[AiAgent] aiClientResult.portfolioSummary === undefined:',
-      portfolioSummary === undefined,
+      safePortfolioSummary === undefined,
     );
     console.log(
       '[AiAgent] aiClientResult.portfolioSummary === "":',
-      portfolioSummary === '',
+      safePortfolioSummary === '',
     );
     console.log(
       '[AiAgent] portfolioSummary length:',
-      portfolioSummary?.length ?? 0,
+      safePortfolioSummary?.length ?? 0,
     );
     console.log(
       '[AiAgent] portfolioSummary preview:',
-      portfolioSummary?.substring(0, 100) ?? 'NULL',
+      safePortfolioSummary?.substring(0, 100) ?? 'NULL',
     );
 
     // portfolioSummary — это narrative в новой схеме (JSON-схема).
     // aiNarrative делаем пустым, чтобы sanitizeNarrativeForDisplay не рендерил
     // сырой JSON из aiClientResult.text. portfolioSummary рендерится отдельно
     // в notification-agent.ts со стилями.
-    const aiNarrativeForDisplay = portfolioSummary ? '' : aiNarrative;
+    const aiNarrativeForDisplay = safePortfolioSummary ? '' : aiNarrative;
 
     return {
       thesisResults,
       aiNarrative: aiNarrativeForDisplay,
-      portfolioSummary,
+      portfolioSummary: safePortfolioSummary,
       aiClientResult,
       structuredRecommendations,
       mathAiAgreements,
@@ -1383,10 +1400,14 @@ export class AiAgent extends AgentBase {
         {
           profitC10: historicalTrades.profitC10,
           profitC11: historicalTrades.profitC11,
+          realizedPnL: historicalTrades.realizedPnL,
+          totalUnrealizedPnL: historicalTrades.totalUnrealizedPnL,
           investedNet: investedFunds.totalNet,
           totalPurchases: historicalTrades.totalPurchasesSum,
           totalSales: historicalTrades.totalSalesSum,
           commission: historicalTrades.totalHistoricalCommission,
+          totalPayouts: historicalTrades.totalPayouts || 0,
+          marketValue: historicalTrades.marketValue,
           averageMonthlyDeposit: historicalTrades.averageMonthlyDeposit ?? 0,
           anomalousDepositsTotal: historicalTrades.anomalousDepositsTotal ?? 0,
         },

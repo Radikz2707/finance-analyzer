@@ -106,13 +106,10 @@ export async function streamChat(
         think: false,
         keep_alive: options.keepAlive ?? '60m',
         options: {
-          num_predict: options.numPredict || 8192,
-          // Явное контекстное окно: без него Ollama берёт полный контекст
-          // модели (у qwen3.6:35b-a3b это 262144) → огромный KV-cache → OOM.
-          // 32768 согласовано с num_predict 32768 и объёмом
-          // промпта (~16k после чистки мусора):
-          // 16k + 8k = 24k, запас ~8k. При ошибке нехватки VRAM — fallback на 16384.
-          num_ctx: options.numCtx || 20480,
+          // Для RTX 4050 6GB + 32GB RAM: num_ctx=16384 достаточно для
+          // полного промпта (~12-17 тыс. токенов). KV-кэш при 16384 = ~170 МиБ.
+          num_predict: options.numPredict || 4096,
+          num_ctx: options.numCtx || 16384,
           temperature: options.temperature ?? 0.2,
           top_p: options.topP || 0.9,
           top_k: options.topK || 40,

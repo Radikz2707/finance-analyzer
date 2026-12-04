@@ -231,7 +231,7 @@ describe('ScenarioAgent', () => {
     expect(allowedFlexible!.title).toContain('с продажей прибыльных позиций');
     expect(allowedFlexible!.rationale).toContain('продажа GAZP');
 
-    // Продажа GAZP запрещена политикой и кэша нет — сценарий не строится.
+    // Продажа GAZP запрещена политикой и кэша нет — S4 как заглушка.
     const blocked = await agent.execute(
       createInput([], {
         freeCashRub: 0,
@@ -243,7 +243,9 @@ describe('ScenarioAgent', () => {
     const blockedFlexible = dataOf(blocked).scenarios.find(
       (s) => s.id === 'S4_flexible',
     );
-    expect(blockedFlexible).toBeUndefined();
+    expect(blockedFlexible).toBeDefined();
+    expect(blockedFlexible!.fundingStatus).toBe('INSUFFICIENT');
+    expect(blockedFlexible!.title).toContain('нет достаточного финансирования');
   });
 
   it('S4 сравнивает совокупный P&L (unrealized + realized) с baseline', async () => {

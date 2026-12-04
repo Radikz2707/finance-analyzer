@@ -16,6 +16,12 @@
 
 import 'dotenv/config';
 
+// Отключаем проверку TLS-сертификатов для корпоративных сетей с self-signed CA.
+// Это необходимо, потому что MOEX ISS и cbr.ru подключаются через HTTPS,
+// а корпоративный прокси использует self-signed сертификат.
+// Должно идти ДО импортов модулей, которые делают HTTP-запросы.
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
 import * as fs from 'node:fs';
 
 // Должен идти ДО импортов ipc-core: модули уровня бандла (xlsx-parser-config

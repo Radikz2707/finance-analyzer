@@ -229,6 +229,70 @@ interface AiResponseResult {
 }
 
 /**
+ * Санитайзер JSON: заменяет сырые управляющие символы (0x0A, 0x0D, 0x09)
+ * внутри строковых литералов на экранированные \n, \r, \t.
+ *
+ * GigaChat иногда вставляет сырые control characters внутрь строк JSON,
+ * что ломает JSON.parse с «Bad control character in string literal».
+ */
+function sanitizeJsonText(text: string): string {
+  const result: string[] = [];
+  let i = 0;
+  let inString = false;
+  let escaped = false;
+
+  while (i < text.length) {
+    const ch = text[i]!;
+
+    if (escaped) {
+      result.push(ch);
+      escaped = false;
+      i++;
+      continue;
+    }
+
+    if (ch === '\\') {
+      result.push(ch);
+      escaped = true;
+      i++;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = !inString;
+      result.push(ch);
+      i++;
+      continue;
+    }
+
+    if (inString) {
+      const code = ch.charCodeAt(0);
+      // 0x0A = \n, 0x0D = \r, 0x09 = \t — заменяем на экранированные
+      if (code === 0x0a) {
+        result.push('\\n');
+        i++;
+        continue;
+      }
+      if (code === 0x0d) {
+        result.push('\\r');
+        i++;
+        continue;
+      }
+      if (code === 0x09) {
+        result.push('\\t');
+        i++;
+        continue;
+      }
+    }
+
+    result.push(ch);
+    i++;
+  }
+
+  return result.join('');
+}
+
+/**
  * Извлекает JSON-блок из AI-ответа.
  * Ищет блок между ```json ... ``` или ``` ... ``` или прямой JSON.
  */
@@ -242,7 +306,7 @@ export function extractJsonFromAiResponse(text: string): RawAIJson | null {
     const jsonText = match[1];
     if (jsonText) {
       try {
-        return JSON.parse(jsonText.trim()) as RawAIJson;
+        return JSON.parse(sanitizeJsonText(jsonText.trim())) as RawAIJson;
       } catch {
         // fall through
       }
@@ -256,7 +320,7 @@ export function extractJsonFromAiResponse(text: string): RawAIJson | null {
     const jsonText = match[1];
     if (jsonText) {
       try {
-        return JSON.parse(jsonText.trim()) as RawAIJson;
+        return JSON.parse(sanitizeJsonText(jsonText.trim())) as RawAIJson;
       } catch {
         // fall through
       }
@@ -280,7 +344,7 @@ export function extractJsonFromAiResponse(text: string): RawAIJson | null {
     }
     if (endIdx > idx) {
       try {
-        return JSON.parse(text.substring(idx, endIdx)) as RawAIJson;
+        return JSON.parse(sanitizeJsonText(text.substring(idx, endIdx))) as RawAIJson;
       } catch {
         // fall through
       }
@@ -314,7 +378,7 @@ export function extractJsonArrayFromAiResponse(text: string): RawAIJson[] {
     const jsonText = match[1];
     if (jsonText) {
       try {
-        const parsed = JSON.parse(jsonText.trim());
+        const parsed = JSON.parse(sanitizeJsonText(jsonText.trim()));
         if (Array.isArray(parsed)) {
           return parsed as RawAIJson[];
         }
@@ -335,7 +399,7 @@ export function extractJsonArrayFromAiResponse(text: string): RawAIJson[] {
     const jsonText = match[1];
     if (jsonText) {
       try {
-        const parsed = JSON.parse(jsonText.trim());
+        const parsed = JSON.parse(sanitizeJsonText(jsonText.trim()));
         if (Array.isArray(parsed)) {
           return parsed as RawAIJson[];
         }
@@ -385,7 +449,7 @@ export function extractJsonArrayFromAiResponse(text: string): RawAIJson[] {
     }
     if (endIdx > arrayStart) {
       try {
-        const parsed = JSON.parse(text.substring(arrayStart, endIdx));
+        const parsed = JSON.parse(sanitizeJsonText(text.substring(arrayStart, endIdx)));
         if (Array.isArray(parsed)) {
           return parsed as RawAIJson[];
         }
@@ -413,7 +477,7 @@ export function extractPortfolioSummaryResponse(text: string): PortfolioSummaryR
     const jsonText = match[1];
     if (jsonText) {
       try {
-        const parsed = JSON.parse(jsonText.trim());
+        const parsed = JSON.parse(sanitizeJsonText(jsonText.trim()));
         if (parsed && typeof parsed === 'object' && 'recommendations' in parsed) {
           return parsed as PortfolioSummaryResponse;
         }
@@ -430,7 +494,7 @@ export function extractPortfolioSummaryResponse(text: string): PortfolioSummaryR
     const jsonText = match[1];
     if (jsonText) {
       try {
-        const parsed = JSON.parse(jsonText.trim());
+        const parsed = JSON.parse(sanitizeJsonText(jsonText.trim()));
         if (parsed && typeof parsed === 'object' && 'recommendations' in parsed) {
           return parsed as PortfolioSummaryResponse;
         }
@@ -457,7 +521,7 @@ export function extractPortfolioSummaryResponse(text: string): PortfolioSummaryR
     if (endIdx > idx) {
       try {
         const jsonSlice = text.substring(idx, endIdx);
-        const parsed = JSON.parse(jsonSlice);
+        const parsed = JSON.parse(sanitizeJsonText(jsonSlice));
         if (parsed && typeof parsed === 'object' && 'recommendations' in parsed) {
           console.log('[extractPortfolioSummaryResponse] ✅ Pattern 3 matched, portfolioSummary length:', parsed.portfolioSummary?.length);
           return parsed as PortfolioSummaryResponse;
@@ -509,6 +573,38 @@ export class AiClient {
   private readonly aiRouter = new AiProviderRouter();
   /** Логгер модуля */
   private readonly log = getLogger('ai-client');
+
+  /**
+   * Предпроверка: помещается ли промпт в контекстное окно Ollama.
+   * Оценка токенов = ceil(length / 2.5) — усреднённое соотношение
+   * символы:токены для русских/английских текстов с кодом.
+   *
+   * Если оценка + numPredict > numCtx — логирует WARNING и увеличивает
+   * numCtx в пределах 32768. Не отправляет заведомо невлезающий запрос.
+   */
+  private checkPromptFitsContext(
+    systemPrompt: string,
+    userPrompt: string,
+    numPredict: number,
+    numCtx: number,
+  ): { numCtx: number; warning?: string } {
+    const totalChars = systemPrompt.length + userPrompt.length;
+    const estimatedTokens = Math.ceil(totalChars / 2.5);
+    const needed = estimatedTokens + numPredict;
+
+    if (needed > numCtx) {
+      const newCtx = Math.min(needed + 1024, 32768);
+      const warning =
+        `[AI] WARNING: промпт ${totalChars} символов (~${estimatedTokens} токенов) ` +
+        `+ numPredict=${numPredict} = ${needed} > numCtx=${numCtx}. ` +
+        `Автоматически увеличиваю numCtx до ${newCtx}. ` +
+        'Если модель не влезет в RAM, повторите с более коротким промптом.';
+      this.log.warn(warning);
+      return { numCtx: newCtx, warning };
+    }
+
+    return { numCtx };
+  }
 
   /**
    * Формирует отображение ставки ЦБ со статусом источника.
@@ -829,6 +925,9 @@ export class AiClient {
       profitC10: number;
       profitC11: number;
       investedNet: number;
+      freeCash?: number;
+      totalMarketValue?: number;
+      totalUnrealizedPnL?: number;
     },
     _anomalyData?: Array<{
       ticker: string;
@@ -855,7 +954,7 @@ export class AiClient {
       totalMarketValue: number;
       totalUnrealizedPnL: number;
       realizedPnL: number;
-      totalCoupons: number;
+      totalPayouts: number; // Выплаты: реинвест + комиссии (201 835,33) — СТРОГО из книги, БЕЗ NKD
       totalDividends: number;
       totalCommissions: number;
       totalTaxes: number;
@@ -885,28 +984,55 @@ export class AiClient {
 
     // ─── P0-2: Чёткие метрики с ОПРЕДЕЛЕНИЯМИ ───
     if (_historicalData) {
-      const resultMarket = _historicalData.profitC10;
-      const netResult = _historicalData.profitC11;
-      const invested = _historicalData.investedNet;
+      const resultMarket = _historicalData.profitC10;  // Торговый результат по сделкам
+      const netResult = _historicalData.profitC11;     // Чистый итог (рыночная − внесённые)
+      const invested = _historicalData.investedNet;    // Вложенный капитал
+      const freeCashVal = _historicalData?.freeCash ?? 0;
+      const totalMarketValue = _historicalData.totalMarketValue ?? 0;
+      const totalUnrealizedPnL = _historicalData.totalUnrealizedPnL ?? 0;
+
       prompt += '=== ФИНАНСОВЫЕ ПОКАЗАТЕЛИ ===\n';
       prompt +=
         '• Результат рынка (' +
         this.fmtRubWithSign(resultMarket) +
-        '): активы по цене покупки минус нетто-траты. НЕ является реализованным убытком.\n';
-      prompt +=
+        '): P&L по сделкам (купля/продажа), БЕЗ учёта кэша. ' +
+        'База симметрична: кэш НЕ входит ни в «активы по цене покупки», ни в «нетто-траты». ' +
+        'ИСТОЧНИК: лист «Отчет по сделкам» QUIK, строка «Текущая прибыль (убыток)».\n' +
         '• Нереализованный результат (' +
-        this.fmtRubWithSign(resultMarket - netResult) +
-        '): рыночная − балансовая.\n';
-      prompt +=
+        this.fmtRubWithSign(totalUnrealizedPnL) +
+        '): сумма (текущаяЦена − балансоваяЦена) × количество по ВСЕМ активам. ' +
+        'ИСТОЧНИК: лист «QUIK», столбец «Нереализованная прибыль».\n' +
         '• Чистый итог (' +
         this.fmtRubWithSign(netResult) +
-        '): рыночная − внесённые средства.\n';
-      prompt +=
+        '): рыночная стоимость портфеля − внесённые средства. ' +
+        'ИСТОЧНИК: лист «Отчет по сделкам» QUIK, строка «Прибыль/Убыток».\n' +
         '• Вложенный капитал (' +
         this.fmtRubWithSign(invested) +
-        '): все взносы − все выводы.\n';
+        '): все взносы − все выводы. ИСТОЧНИК: лист «Отчет по сделкам» QUIK.\n' +
+        '• Свободный кэш (' +
+        this.fmtRubWithSign(freeCashVal) +
+        '): остаток свободных средств. ИСТОЧНИК: лист «QUIK», строка «Рубль1».\n' +
+        '• Рыночная стоимость портфеля (' +
+        this.fmtRubWithSign(totalMarketValue) +
+        '): сумма рыночных стоимостей всех позиций + кэш. ' +
+        'ИСТОЧНИК: лист «QUIK», строка «Итог».\n\n';
       prompt +=
-        '⚠️ Важно: «Результат рынка» — это нереализованный P&L по текущим ценам. НЕ интерпретируй как «потери на реализованных сделках». Нереализованный результат = рыночная − балансовая. Чистый итог = рыночная − внесено. Не интерпретируй иначе.\n\n';
+        '⚠️ ВАЖНО: «Результат рынка» НЕ включает кэш (база симметрична). ' +
+        '«Чистый итог» = рыночная стоимость − внесённые средства. ' +
+        'Нереализованный результат берите из листа «QUIK» (столбец «Нереализованная прибыль»), НЕ считайте как разницу Результат рынка − Чистый итог.\n\n';
+
+      // ─── B29-финал: Словарь канонических метрик (ярлык ↔ значение ↔ источник) ───
+      // Каждый номер ≥10K в нарративе должен иметь ярлык из этого словаря.
+      // Синоним-мэппинг: «просадка» → % чистого итога.
+      prompt += '=== СЛОВАРЬ МЕТРИК (ЯРЛЫК ↔ ЗНАЧЕНИЕ ↔ ИСТОЧНИК) ===\n';
+      prompt += 'ВСЕ числа ≥10 000 ₽ в нарративе должны иметь ярлык из этого списка:\n\n';
+      prompt += '1. «Результат рынка» = ' + this.fmtRubWithSign(resultMarket) + ' | P&L по сделкам (БЕЗ кэша), источник: лист «Отчет по сделкам» QUIK\n';
+      prompt += '2. «Нереализованный результат» = ' + this.fmtRubWithSign(totalUnrealizedPnL) + ' | сумма (текущаяЦена − балансоваяЦена) × количество, источник: лист «QUIK», столбец «Нереализованная прибыль»\n';
+      prompt += '3. «Чистый итог» = ' + this.fmtRubWithSign(netResult) + ' | рыночная стоимость − внесённые средства, источник: лист «Отчет по сделкам» QUIK\n';
+      prompt += '4. «Вложенный капитал» = ' + this.fmtRubWithSign(invested) + ' | взносы − выводы, источник: лист «Отчет по сделкам» QUIK\n';
+      prompt += '5. «Свободный кэш» = ' + this.fmtRubWithSign(freeCashVal) + ' | остаток свободных средств, источник: лист «QUIK», строка «Рубль1»\n';
+      prompt += '6. «Рыночная стоимость портфеля» = ' + this.fmtRubWithSign(totalMarketValue) + ' | сумма рыночных стоимостей всех позиций + кэш, источник: лист «QUIK», строка «Итог»\n';
+      prompt += '⚠️ НЕ используй ярлыки «прибыль», «убыток», «итог» для чисел из этого списка — они уже имеют канонические ярлыки.\n\n';
     }
 
     // ─── Исторические данные и технические индикаторы ───
@@ -993,7 +1119,10 @@ export class AiClient {
         ' ₽\n';
       prompt +=
         'Реализованный P&L: ' + fr.realizedPnL.toLocaleString('ru-RU') + ' ₽\n';
-      prompt += 'Купоны: ' + fr.totalCoupons.toLocaleString('ru-RU') + ' ₽\n';
+      prompt +=
+        'Выплаты (реинвест + комиссии): ' +
+        fr.totalPayouts.toLocaleString('ru-RU') +
+        ' ₽ (СТРОГО из книги, БЕЗ NKD)\n';
       prompt +=
         'Дивиденды: ' + fr.totalDividends.toLocaleString('ru-RU') + ' ₽\n';
       prompt +=
@@ -1009,7 +1138,7 @@ export class AiClient {
       prompt += '- Чистый итог = totalMarketValue − netInvestedCapital\n';
       prompt += '- Доходность = чистыйИтог / netInvestedCapital × 100%\n';
       prompt +=
-        '- Если totalMarketValue ≠ netInvestedCapital + unrealizedPnL + realizedPnL + coupons + dividends − commissions − taxes → проверь данные\n\n';
+        '- Если totalMarketValue ≠ investedNet + unrealizedPnL + realizedPnL + payouts (БЕЗ NKD) → проверь данные\n\n';
     }
 
     if (_allocationBaseValue) {
@@ -1627,6 +1756,16 @@ export class AiClient {
   ): Promise<string> {
     this.log.info(`[Ollama] Запрос к модели ${modelConfig.modelName}...`);
 
+    // Предпроверка: промпт помещается в контекстное окно
+    const numPredict = modelConfig.maxTokens;
+    const ctxCheck = this.checkPromptFitsContext(
+      systemPrompt,
+      userPrompt,
+      numPredict,
+      modelConfig.numCtx ?? 16384,
+    );
+    const effectiveNumCtx = ctxCheck.numCtx;
+
     const messages: OllamaMessage[] = [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -1640,6 +1779,62 @@ export class AiClient {
       loadDuration: 0,
       success: false,
     };
+
+    // JSON schema для валидации ответа модели (используется в обоих вызовах streamChat)
+    const reportJsonSchema: Record<string, unknown> = {
+      type: 'object',
+      properties: {
+        portfolioSummary: {
+          type: 'string',
+          description:
+            'ПОЛНЫЙ АНАЛИЗ ПОРТФЕЛЯ. ОБЯЗАТЕЛЬНО: 6 разделов — 1) Структура (стоимость, доли А/О/ETF) 2) P&L (вложено, результат руб/%, интерпретация) 3) Ликвидность (кэш, взносы, способность к покупкам) 4) Риски (просадки, концентрация, no-sell) 5) Макро (ставка ЦБ, свежесть, неопределённость) 6) Выводы (соответствие структуры макро, баланс риск/доходность). 5-8 РАЗВЁРНУТЫХ абзацев, каждый 3-5 предложений, разделённых \n\n. Все числа — из контекста с источником.',
+        },
+        recommendations: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              ticker: { type: 'string' },
+              recommendedTargetPercent: { type: ['number', 'null'] },
+              recommendedAction: {
+                enum: [
+                  'BUY',
+                  'SELL',
+                  'HOLD',
+                  'REDUCE',
+                  'EXIT',
+                  'AVOID',
+                  'AVERAGE',
+                ],
+              },
+              confidence: { type: 'number' },
+              rationale: { type: 'string' },
+              targetReason: { type: 'string' },
+              keyRisks: { type: ['array', 'null'], items: { type: 'string' } },
+              keyCatalysts: { type: ['array', 'null'], items: { type: 'string' } },
+              agreementWithPortfolioMath: {
+                enum: ['AGREE', 'DISAGREE', 'UNCERTAIN'],
+              },
+              fundamentalAnalysis: { type: ['string', 'null'] },
+              technicalTiming: { type: ['string', 'null'] },
+              entryStrategy: { type: ['string', 'null'] },
+              issuerContext: { type: ['string', 'null'] },
+              dataSources: { type: ['array', 'null'], items: { type: 'string' } },
+            },
+            required: [
+              'ticker',
+              'recommendedAction',
+              'confidence',
+              'rationale',
+              'agreementWithPortfolioMath',
+              'recommendedTargetPercent',
+            ],
+          },
+        },
+      },
+      required: ['portfolioSummary', 'recommendations'],
+    };
+
     try {
       // Пробуем стриминг для лучшего UX
       this.log.info('[Ollama] calling streamChat...');
@@ -1647,62 +1842,12 @@ export class AiClient {
         messages,
         modelConfig.modelName,
         {
-          numPredict: 8192,
-          numCtx: 20480,
+          // RTX 4050 6GB: сниженные лимиты для предотвращения OOM
+          numPredict: 4096,
+          numCtx: effectiveNumCtx,
           temperature: modelConfig.temperature,
           seed: modelConfig.seed,
-          jsonSchema: {
-            type: 'object',
-            properties: {
-              portfolioSummary: {
-                type: 'string',
-                  description: 'ПОЛНЫЙ АНАЛИЗ ПОРТФЕЛЯ. ОБЯЗАТЕЛЬНО: 6 разделов — 1) Структура (стоимость, доли А/О/ETF) 2) P&L (вложено, результат руб/%, интерпретация) 3) Ликвидность (кэш, взносы, способность к покупкам) 4) Риски (просадки, концентрация, no-sell) 5) Макро (ставка ЦБ, свежесть, неопределённость) 6) Выводы (соответствие структуры макро, баланс риск/доходность). 5-8 РАЗВЁРНУТЫХ абзацев, каждый 3-5 предложений, разделённых \n\n. Все числа — из контекста с источником.',
-              },
-              recommendations: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    ticker: { type: 'string' },
-                    recommendedTargetPercent: { type: ['number', 'null'] },
-                    recommendedAction: {
-                      enum: [
-                        'BUY',
-                        'SELL',
-                        'HOLD',
-                        'REDUCE',
-                        'EXIT',
-                        'AVOID',
-                        'AVERAGE',
-                      ],
-                    },
-                    confidence: { type: 'number' },
-                    rationale: { type: 'string' },
-                    targetReason: { type: 'string' },
-                    keyRisks: { type: ['array', 'null'], items: { type: 'string' } },
-                    keyCatalysts: { type: ['array', 'null'], items: { type: 'string' } },
-                    agreementWithPortfolioMath: {
-                      enum: ['AGREE', 'DISAGREE', 'UNCERTAIN'],
-                    },
-                    fundamentalAnalysis: { type: ['string', 'null'] },
-                    technicalTiming: { type: ['string', 'null'] },
-                    entryStrategy: { type: ['string', 'null'] },
-                    issuerContext: { type: ['string', 'null'] },
-                    dataSources: { type: ['array', 'null'], items: { type: 'string' } },
-                  },
-                  required: [
-                    'ticker',
-                    'recommendedAction',
-                    'confidence',
-                    'rationale',
-                    'agreementWithPortfolioMath',
-                    'recommendedTargetPercent',
-                  ],
-                },
-              },
-            },
-            required: ['portfolioSummary', 'recommendations'],
-          } as Record<string, unknown>,
+          jsonSchema: reportJsonSchema,
           keepAlive: '60m', // модель остаётся в памяти 60 минут
         },
         {
@@ -1724,69 +1869,19 @@ export class AiClient {
           messages,
           modelConfig.modelName,
           {
-            numPredict: 8192,
-            numCtx: 20480,
+            // RTX 4050 6GB: те же сниженные лимиты
+            numPredict: 4096,
+            numCtx: effectiveNumCtx,
             temperature: modelConfig.temperature,
             seed: modelConfig.seed,
-            jsonSchema: {
-              type: 'object',
-              properties: {
-                portfolioSummary: {
-                  type: 'string',
-                description: 'ПОЛНЫЙ АНАЛИЗ ПОРТФЕЛЯ. ОБЯЗАТЕЛЬНО: 6 разделов — 1) Структура (стоимость, доли А/О/ETF) 2) P&L (вложено, результат руб/%, интерпретация) 3) Ликвидность (кэш, взносы, способность к покупкам) 4) Риски (просадки, концентрация, no-sell) 5) Макро (ставка ЦБ, свежесть, неопределённость) 6) Выводы (соответствие структуры макро, баланс риск/доходность). 5-8 РАЗВЁРНУТЫХ абзацев, каждый 3-5 предложений, разделённых \n\n. Все числа — из контекста с источником.',
-                },
-                recommendations: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      ticker: { type: 'string' },
-                      recommendedTargetPercent: { type: ['number', 'null'] },
-                      recommendedAction: {
-                        enum: [
-                          'BUY',
-                          'SELL',
-                          'HOLD',
-                          'REDUCE',
-                          'EXIT',
-                          'AVOID',
-                          'AVERAGE',
-                        ],
-                      },
-                      confidence: { type: 'number' },
-                      rationale: { type: 'string' },
-                      targetReason: { type: 'string' },
-                      keyRisks: { type: ['array', 'null'], items: { type: 'string' } },
-                      keyCatalysts: { type: ['array', 'null'], items: { type: 'string' } },
-                      agreementWithPortfolioMath: {
-                        enum: ['AGREE', 'DISAGREE', 'UNCERTAIN'],
-                      },
-                      fundamentalAnalysis: { type: ['string', 'null'] },
-                      technicalTiming: { type: ['string', 'null'] },
-                      entryStrategy: { type: ['string', 'null'] },
-                      issuerContext: { type: ['string', 'null'] },
-                      dataSources: { type: ['array', 'null'], items: { type: 'string' } },
-                    },
-                    required: [
-                      'ticker',
-                      'recommendedAction',
-                      'confidence',
-                      'rationale',
-                      'agreementWithPortfolioMath',
-                      'recommendedTargetPercent',
-                    ],
-                  },
-                },
-              },
-              required: ['portfolioSummary', 'recommendations'],
-            } as Record<string, unknown>,
-            keepAlive: '60m',
+            jsonSchema: reportJsonSchema,
+            keepAlive: '60m', // модель остаётся в памяти 60 минут
           },
           {
-            timeout: 1200000, // 20 минут
+            timeout: 1200000, // 20 минут — полный отчёт может генерироваться долго
             stream: true,
           },
-        );
+      );
       }
 
       this.log.info(
@@ -1855,11 +1950,14 @@ export class AiClient {
       }
 
       try {
+        // RTX 4050 6GB: fallback без стриминга — ограничиваем numPredict
+        // чтобы не вызвать OOM (раньше Math.max(12284, 16384) = 16384 → bad_alloc)
         const result: StreamResult = await chatWithoutStream(
           messages,
           modelConfig.modelName,
           {
-            numPredict: Math.max(modelConfig.maxTokens, 8192),
+            numPredict: Math.min(modelConfig.maxTokens, 4096),
+            numCtx: effectiveNumCtx,
             temperature: modelConfig.temperature,
             seed: modelConfig.seed,
           },
@@ -1962,10 +2060,14 @@ export class AiClient {
     historicalData?: {
       profitC10: number;
       profitC11: number;
+      realizedPnL: number;
+      totalUnrealizedPnL: number;
+      marketValue: number;
       investedNet: number;
       totalPurchases: number;
       totalSales: number;
       commission: number;
+      totalPayouts: number;
       averageMonthlyDeposit?: number;
       anomalousDepositsTotal?: number;
     },
@@ -2002,6 +2104,14 @@ export class AiClient {
     }>,
     liquidityAnalysis?: import('./liquidity-analyzer.js').LiquidityAnalysis,
   ): Promise<AiResponseResult> {
+    console.log(
+      '[AI-CLIENT] generateDynamicReport START financialReconciliation=' +
+        (analysis.financialReconciliation ? 'present' : 'MISSING') +
+        ' historicalData=' + (historicalData ? 'present' : 'null'),
+    );
+    console.log(
+      '[AI-CLIENT] generateDynamicReport historicalData=' + JSON.stringify(historicalData),
+    );
     // Извлекаем тикеры активов для валидации
     const assetTickers = analysis.assetsAnalysis.map((a) => a.ticker);
 
@@ -2086,77 +2196,7 @@ export class AiClient {
     }
 
     // ─── Bond Analysis — структурированный анализ ВСЕХ облигаций портфеля ───
-    interface BondAnalysisResult {
-      isin: string;
-      name: string;
-      issuer: string;
-      quantity: number;
-      currentPrice: number | null;
-      balanceValue: number;
-      /** Статус анализа: SUCCESS / INSUFFICIENT_DATA / ERROR */
-      analysisStatus: 'SUCCESS' | 'INSUFFICIENT_DATA' | 'ERROR';
-      yieldAnalysis: {
-        currentYield: number | null;
-        ytm: number | null;
-        effectiveYield: number | null;
-        annualCouponIncome: number | null;
-        couponType: string;
-        /** Причина UNKNOWN-классификации купона (конфликт/пробел источника). */
-        couponTypeReason?:
-          'excel_conflict' | 'ofz_no_coupon' | 'type_unconfirmed' | null;
-        /** «Excel FIXED, ISS FLOATER (ОФЗ-ПК)» — для карточки. */
-        couponTypeReasonDetail?: string | null;
-        /** Источник подтверждения типа: ISS / SERIES / EXCEL. */
-        couponTypeSource?: string | null;
-        /** Источник доходности: EXCEL_COLUMN / EXCEL_COMPUTED / SMART_LAB_PROBE. */
-        yieldSource?: 'EXCEL_COLUMN' | 'EXCEL_COMPUTED' | 'SMART_LAB_PROBE' | null;
-        /** Методика YTM: QUIK / расчёт / флоатер при неизменной ставке. */
-        ytmMethod?: string | null;
-        dataQuality: string;
-        nextCouponDate?: string | null;
-        /** Источник даты: EXCEL (дата файла) / MOEX_ISS / SMART_LAB. */
-        nextCouponDateSource?: 'EXCEL' | 'MOEX_ISS' | 'SMART_LAB' | null;
-      };
-      durationAnalysis: {
-        duration: number | null;
-        durationType: string;
-        dv01: number | null;
-        originalDv01?: { value: number; unit: string; scope: string };
-        scenarios: Array<{
-          yieldChangePct: number;
-          priceImpactPct: number;
-          priceImpactRub: number;
-        }>;
-        dataQuality: string;
-        derivedDataQuality: string;
-      };
-      creditAssessment: {
-        quality: string;
-        source: string;
-        asOfDate?: string | null;
-        rating?: { agency: string; rating: string; outlook: string } | null;
-        summary: string;
-      };
-      recommendation: string;
-      rationale: string;
-      moexData: {
-        couponType?: string;
-        icbrrRating?: string;
-        sector?: string;
-        floatSpreadPct?: number;
-        floatIndex?: string;
-        hasOption?: boolean;
-        /** Объём оборота (млн руб.) из Smart-Lab probe, если пуст в Excel. */
-        turnoverFromSmartLab?: number | null;
-      };
-      /** Недостающие данные для анализа */
-      missingData: string[];
-      /** Согласованность с PortfolioMath: AGREE / DISAGREE */
-      mathAgreement: string;
-      /** Влияние на структуру портфеля */
-      portfolioImpact: string;
-    }
-
+    // BondAnalysisResult уже импортирован из prompt-templates.ts
     const bondAnalyses: BondAnalysisResult[] = [];
 
     /**
@@ -2857,15 +2897,33 @@ export class AiClient {
     };
 
     // ─── P4: Заполнение financialReconciliation реалистичными данными ───
+    console.log(
+      '[AI-CLIENT] DEBUG financialReconciliation=' +
+        JSON.stringify(analysis.financialReconciliation) +
+        ' historicalData=' + (historicalData ? 'present' : 'null'),
+    );
     if (analysis.financialReconciliation && historicalData) {
       const fr = analysis.financialReconciliation;
-      fr.realizedPnL = historicalData.profitC10 || 0; // C10 = реализованный P&L
+      console.log(
+        '[AI-CLIENT] historicalData.realizedPnL=' + historicalData.realizedPnL +
+        ' → fr.realizedPnL=' + historicalData.realizedPnL +
+        ' historicalData.totalUnrealizedPnL=' + historicalData.totalUnrealizedPnL +
+        ' fr.totalUnrealizedPnL=' + fr.totalUnrealizedPnL,
+      );
+      fr.realizedPnL = historicalData.realizedPnL; // C12 − unrealizedPnL (undefined propagates honestly)
+      fr.totalUnrealizedPnL = historicalData.totalUnrealizedPnL; // из книги
       fr.totalDeposits = historicalData.totalPurchases || 0;
       fr.totalWithdrawals = historicalData.totalSales || 0;
       fr.netInvestedCapital = historicalData.investedNet || 0;
       fr.totalCommissions = historicalData.commission || 0;
-      fr.totalCoupons = inc.totalNkd || 0;
+      fr.totalPayouts = historicalData.totalPayouts || 0;
       fr.totalDividends = inc.totalDivsNet || 0;
+      console.log(
+        '[AI-CLIENT] AFTER ASSIGN fr={ realizedPnL=' + fr.realizedPnL +
+        ' totalUnrealizedPnL=' + fr.totalUnrealizedPnL +
+        ' totalPayouts=' + fr.totalPayouts +
+        ' netInvestedCapital=' + fr.netInvestedCapital + ' }',
+      );
     }
 
     const userPrompt = this.buildUserPrompt(
@@ -2879,6 +2937,7 @@ export class AiClient {
         profitC10: historicalData?.profitC10 || 0,
         profitC11: historicalData?.profitC11 || 0,
         investedNet: historicalData?.investedNet || 0,
+        freeCash: analysis.macro.freeCash ?? 0,
       },
       anomalyData,
       analysis.financialReconciliation,
