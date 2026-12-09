@@ -36,7 +36,7 @@
     "help": "gulp --gulpfile gulp/system/gulp.help.js help",
     "update-modules": "npx npm-check-updates -i --no-cache && npm install --legacy-peer-deps",
     "update-modules:auto": "npx npm-check-updates -u --no-cache && npm install --legacy-peer-deps",
-    "push": "git add . && git commit -m \"Updates\" && git push",
+    "push": "git add . && (git commit -m \"Updates\" || echo \"Nothing to commit\") && git push",
     "push:main": "git add . && git commit -m \"Updates\" && git push origin main",
     "app:build:js": "node desktop/build.mjs",
     "app:dev": "npm run app:build:js && node desktop/run-dev.mjs",
