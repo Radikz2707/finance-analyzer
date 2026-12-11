@@ -1890,7 +1890,12 @@ export class XlsxParserModule {
         ratingDynamic: ratingDynamic > 0 ? ratingDynamic : null,
         ratingVolume: ratingVolume > 0 ? ratingVolume : null,
         ratingTotal: ratingTotal > 0 ? ratingTotal : null,
-        rangePosition: rangePosition > 0 ? rangePosition : null,
+        rangePosition:
+          rangePosition > 0
+            ? rangePosition > 1
+              ? rangePosition
+              : rangePosition * 100
+            : null,
         entrySignal: entrySignal ? entrySignal : null,
         inPortfolio,
       };
@@ -3200,16 +3205,18 @@ export class XlsxParserModule {
       totalUnrealizedPnL: number;
       realizedPnL: number;
       profitC10: number;
-     profitC11: number;
-     totalPayouts: number;
-    averageMonthlyDeposit: number;
-    anomalousDepositsTotal: number;
-    currentMonthDeposits: number;
-    lastMonthDeposits: number;
-    currentYearDeposits: number;
-    lastYearDeposits: number;
-    allDeposits: Array<{ value: number; date: Date }>;
-  }> {
+      profitC11: number;
+      totalPayouts: number;
+      averageMonthlyDeposit: number;
+      anomalousDepositsTotal: number;
+      currentMonthDeposits: number;
+      lastMonthDeposits: number;
+      currentYearDeposits: number;
+      lastYearDeposits: number;
+      allDeposits: Array<{ value: number; date: Date }>;
+      /** Выводы с датами из журнала «Средства» (для XIRR) */
+      withdrawalsWithDates: Array<{ value: number; date: Date }>;
+    }> {
     await this.loadWorkbook();
 
     // 1. Читаем сводку по точной карте B2:C16
@@ -3241,6 +3248,7 @@ export class XlsxParserModule {
     const currentYearDeposits = cashFlow.currentYearDeposits;
     const lastYearDeposits = cashFlow.lastYearDeposits;
     const allDeposits = cashFlow.allDeposits;
+    const withdrawalsWithDates = cashFlow.allWithdrawals;
 
     let totalWithdrawalsSum: number = 0;
     let totalDepositsSum: number = 0;
@@ -3327,6 +3335,7 @@ export class XlsxParserModule {
       currentYearDeposits,
       lastYearDeposits,
       allDeposits,
+      withdrawalsWithDates: withdrawalsWithDates || [],
     };
   }
 
@@ -3360,6 +3369,8 @@ export class XlsxParserModule {
     currentYearDeposits: number;
     lastYearDeposits: number;
     allDeposits: Array<{ value: number; date: Date }>;
+    /** Выводы с датами из журнала «Средства» (для XIRR) */
+    allWithdrawals: Array<{ value: number; date: Date }>;
   }> {
     await this.loadWorkbook();
     if (!this.workbook)
@@ -3371,6 +3382,7 @@ export class XlsxParserModule {
         currentYearDeposits: 0,
         lastYearDeposits: 0,
         allDeposits: [],
+        allWithdrawals: [],
       };
 
     // Ищем лист "Средства"
@@ -3387,6 +3399,7 @@ export class XlsxParserModule {
         currentYearDeposits: 0,
         lastYearDeposits: 0,
         allDeposits: [],
+        allWithdrawals: [],
       };
 
     const sheet = this.workbook.Sheets[sheetName];
@@ -3399,6 +3412,7 @@ export class XlsxParserModule {
         currentYearDeposits: 0,
         lastYearDeposits: 0,
         allDeposits: [],
+        allWithdrawals: [],
       };
 
     const range = XLSX.utils.decode_range(sheet['!ref']);
@@ -3410,6 +3424,7 @@ export class XlsxParserModule {
     let currentYearDeposits = 0;
     let lastYearDeposits = 0;
     const allDeposits: Array<{ value: number; date: Date }> = [];
+    const allWithdrawals: Array<{ value: number; date: Date }> = [];
 
     // Календарные даты листа — UTC-полночь, поэтому и «сегодня» берём в UTC,
     // чтобы сравнение года/месяца не зависело от часового пояса машины.
@@ -3463,6 +3478,13 @@ export class XlsxParserModule {
         allDeposits.push({ value: depositVal, date: parsedDate });
       }
 
+      // Считаем выводы с датами (столбец E — индекс 4)
+      const withdrawalCell = sheet[XLSX.utils.encode_cell({ r, c: 4 })];
+      const withdrawalVal = this.parseValue(withdrawalCell?.v || 0);
+      if (withdrawalVal > 0) {
+        allWithdrawals.push({ value: withdrawalVal, date: parsedDate });
+      }
+
       if (
         parsedDate.getUTCFullYear() === currentYear &&
         parsedDate.getUTCMonth() === currentMonth
@@ -3489,6 +3511,7 @@ export class XlsxParserModule {
       currentYearDeposits,
       lastYearDeposits,
       allDeposits,
+      allWithdrawals,
     };
   }
 

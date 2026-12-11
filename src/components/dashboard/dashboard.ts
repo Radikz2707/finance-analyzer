@@ -16,10 +16,8 @@ export interface DashboardKpiData {
   totalVal: number;
   freeCash: number;
   totalInvested: number;
-  resultC10: number;
   profitC11: number;
   investedNet: number;
-  c10Color: string;
   c11Color: string;
   cbrRate: number;
   dateStr: string;
@@ -94,9 +92,7 @@ export interface DashboardReportData {
   /** Отображаемое значение ставки ЦБ (null если данные отсутствуют) */
   cbrRateDisplay: number | null;
   totalInvested: string;
-  resultC10: string;
   profitC11: string;
-  c10Color: string;
   c11Color: string;
   dateStr: string;
   timeStr: string;
@@ -153,9 +149,7 @@ export class DashboardReportBuilder {
       dateStr,
       timeStr,
       totalInvested,
-      resultC10,
       profitC11,
-      c10Color,
       c11Color,
       buildId,
       priorityBlock,
@@ -171,7 +165,6 @@ export class DashboardReportBuilder {
       fundsGridHtml,
       marketValueWarningHtml = '',
       xirr,
-      totalNkd,
     } = this.data;
 
     // XIRR данные
@@ -375,16 +368,12 @@ export class DashboardReportBuilder {
       '<!-- 📊 ИСТОРИЧЕСКИЕ КАРТОЧКИ ЭФФЕКТИВНОСТИ -->' +
       "<div class='header-panel'>" +
       "<div class='card'>" +
-      "<div class='card-title'>Активы (рыночная стоимость)</div>" +
+      "<div class='card-title'>Полный капитал (C9)</div>" +
       "<div class='card-value' style='color: #e3b341;'>" +
       totalVal +
       (totalVal === '—' ? '' : ' ₽') +
       '</div>' +
-      "<div class='card-sub'>бумаги по рынку + кэш; базис ребалансировки дополнительно включает НКД " +
-       (totalNkd != null
-         ? totalNkd.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₽'
-         : '—') +
-      '</div>' +
+      "<div class='card-sub'>бумаги по грязной цене (чистая × кол-во + НКД) + кэш</div>" +
       '</div>' +
       "<div class='card'>" +
       "<div class='card-title'>Внесено собственных средств</div>" +
@@ -392,15 +381,6 @@ export class DashboardReportBuilder {
       totalInvested +
       ' ₽</div>' +
       "<div class='card-sub'>Собственный капитал (нетто-взносы)</div>" +
-      '</div>' +
-      "<div class='card'>" +
-      "<div class='card-title'>Результат рынка (по цене покупки)</div>" +
-      "<div class='card-value' style='color: " +
-      c10Color +
-      ";'>" +
-      resultC10 +
-      ' ₽</div>' +
-      "<div class='card-sub'>Торговый результат: активы по цене покупки − нетто-траты на сделки (без купонов и дивидендов)</div>" +
       '</div>' +
       "<div class='card'>" +
       "<div class='card-title'>Чистый итог (рыночная − внесено)</div>" +
@@ -584,9 +564,6 @@ export class DashboardReportBuilder {
     const totalInvestedStr = kpiData
       ? kpiData.totalInvested.toLocaleString('ru-RU')
       : '';
-    const resultC10Str = kpiData
-      ? kpiData.resultC10.toLocaleString('ru-RU')
-      : '';
     const profitC11Str = kpiData
       ? kpiData.marketValueUnavailable
         ? '—'
@@ -598,7 +575,6 @@ export class DashboardReportBuilder {
               '%)'
             : '')
       : '';
-    const c10Color = kpiData?.c10Color ?? '';
     const c11Color = kpiData?.c11Color ?? '';
     // ИСПРАВЛЕНИЕ P1-1: НЕ подменять 0 на фиксированное 14.0
     // Если cbrRate отсутствует или равен 0 — показываем «данные отсутствуют»
@@ -688,9 +664,7 @@ export class DashboardReportBuilder {
       cbrRate: cbrRateDisplay ?? 0, // 0 означает «нет данных»
       cbrRateDisplay, // Отображаемое значение (null если нет данных)
       totalInvested: totalInvestedStr,
-      resultC10: resultC10Str,
       profitC11: profitC11Str,
-      c10Color,
       c11Color,
       dateStr,
       timeStr,

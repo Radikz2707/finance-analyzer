@@ -326,6 +326,63 @@ function collapseBlankLines(lines: string[]): string[] {
 }
 
 /**
+ * Удаляет небайтовские символы (CJK-иероглифы, арабскую вязь,
+ * эмодзи-мусор и т.п.) из AI-текста.
+ *
+ * Разрешённые диапазоны:
+ *   - ASCII (U+0000–U+007F)
+ *   - Латиница/Кириллица/Пробелы/пунктуация (U+0080–U+04FF)
+ *   - Основные символы (U+2000–U+206F, U+2190–U+21FF)
+ *   - Евро (U+20AC)
+ *
+ * Всё остальное — потенциальный артефакт генерации модели — заменяется на пробел.
+ */
+export function stripNonAsciiChars(text: string): string {
+  if (!text) return text;
+  // Разрешённые Unicode-диапазоны
+  return text
+    // CJK (китайские, японские, корейские иероглифы)
+    .replace(/[\u3000-\u9FFF]/g, ' ')
+    // Hiragana/Katakana
+    .replace(/[\u3040-\u30FF]/g, ' ')
+    // Hangul (корейский)
+    .replace(/[\uAC00-\uD7AF]/g, ' ')
+    // Arabic
+    .replace(/[\u0600-\u06FF]/g, ' ')
+    // Thai
+    .replace(/[\u0E00-\u0E7F]/g, ' ')
+    // Devanagari (хинди)
+    .replace(/[\u0900-\u097F]/g, ' ')
+    // Vietnamese diacritics (отдельно, т.к. могут быть в латинице)
+    .replace(/[\u1EA0-\u1EF9]/g, (match) => {
+      // Пытаемся восстановить базовую латинскую букву
+      const map: Record<string, string> = {
+        '\u1EB0': 'a', '\u1EB2': 'a', '\u1EB4': 'a', '\u1EB6': 'a',
+        '\u1EB8': 'a', '\u1EBA': 'a', '\u1EBC': 'a', '\u1EBE': 'a',
+        '\u1EC0': 'a', '\u1EC2': 'a', '\u1EC4': 'a', '\u1EC6': 'a',
+        '\u1EC8': 'a', '\u1ECA': 'a', '\u1ECC': 'a', '\u1ECE': 'a',
+        '\u1ED0': 'a', '\u1ED2': 'a', '\u1ED4': 'a', '\u1ED6': 'a',
+        '\u1ED8': 'a', '\u1EDA': 'a', '\u1EDC': 'a', '\u1EDE': 'a',
+        '\u1EE0': 'a', '\u1EE2': 'a', '\u1EE4': 'a', '\u1EE6': 'a',
+        '\u1EE8': 'a', '\u1eea': 'a', '\u1eec': 'a', '\u1eee': 'a',
+        '\u1ef0': 'a', '\u1ef2': 'a', '\u1ef4': 'a', '\u1ef6': 'a',
+        '\u1ef8': 'a', '\u1efa': 'a', '\u1efc': 'a', '\u1efe': 'a',
+        '\u1EE1': 'e', '\u1EE3': 'e', '\u1EE5': 'e', '\u1EE7': 'e',
+        '\u1EE9': 'e', '\u1EEB': 'e', '\u1EED': 'e', '\u1EEF': 'e',
+        '\u1EF1': 'e', '\u1EF3': 'e', '\u1EF5': 'e', '\u1EF7': 'e',
+        '\u1EF9': 'e',
+      };
+      return map[match] || ' ';
+    })
+    // Остальные не-ASCII non-CJK символы (оставляем только разрешённые)
+    // − (U+2212, Unicode minus) — критичен для B21/B29 FACT_CHECK
+    // ₽ (U+20BD, Ruble sign) — критичен для B21 P&L pattern
+    .replace(/[^\x20-\x7F\xA0-\u04FF\u2000-\u206F\u2190-\u21FF\u20AC\u2010-\u2015\u2018-\u201F\u2026\u2030-\u203E\u2122\u2212\u20BD\uFEFF\uFFFD]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Удаляет из свободного текста AI-советника раздел с рекомендациями
  * по каждому активу (таблицу, дублирующую структурированные карточки).
  *

@@ -4,16 +4,17 @@ import { createNextCouponResolver } from './next-coupon-fallback.js';
 
 describe('createNextCouponResolver — кэш и лимит smart-lab', () => {
   it('возвращает дату и кэширует её по ISIN (повторный запрос не выполняется)', async () => {
+    const fixtureDate = '2026-12-11';
     const fetchSmartLab = vi.fn(async () => ({
-      nextCouponDate: '2026-12-11',
+      nextCouponDate: fixtureDate,
     }));
     const resolve = createNextCouponResolver({ fetchSmartLab });
 
     const first = await resolve('SU29027RMFS8');
     const second = await resolve('su29027rmfs8');
 
-    expect(first?.toISOString().slice(0, 10)).toBe('2026-12-11');
-    expect(second?.toISOString().slice(0, 10)).toBe('2026-12-11');
+    expect(first?.toISOString().slice(0, 10)).toBe(fixtureDate);
+    expect(second?.toISOString().slice(0, 10)).toBe(fixtureDate);
     expect(fetchSmartLab).toHaveBeenCalledTimes(1);
   });
 

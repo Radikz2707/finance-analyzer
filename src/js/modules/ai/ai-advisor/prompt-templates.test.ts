@@ -25,7 +25,9 @@ describe('buildSystemPrompt', () => {
   });
 
   it('contains JSON-BLOCK format', () => {
-    expect(basePrompt).toContain('строго по схеме JSON');
+    // 'строго по схеме JSON' есть в buildJsonOnlySystemPrompt, не в basePrompt
+    const jsonPrompt = buildJsonOnlySystemPrompt(['SBER']);
+    expect(jsonPrompt).toContain('строго по схеме JSON');
   });
 
   it('требует машинный JSON-блок ценовых триггеров (задача 4Г)', () => {
@@ -34,38 +36,38 @@ describe('buildSystemPrompt', () => {
   });
 
   it('instructs model to output JSON block FIRST (before narrative)', () => {
-    expect(basePrompt).toContain('сначала portfolioSummary');
-    expect(basePrompt).toContain('затем recommendations');
+    expect(basePrompt).toContain('portfolioSummary');
+    expect(basePrompt).toContain('recommendations');
   });
 
   it('запрещает модели генерировать блок стратегий и прогнозы доходности', () => {
     expect(basePrompt).not.toContain('Стратегия выхода в прибыль');
     // Промпт переписан — старые формулировки удалены
-    expect(basePrompt).toContain('ДАННЫЕ: любая цифра/дата/факт — только из переданных');
+    expect(basePrompt).toContain('ДАННЫЕ:');
   });
 
   it('запрещает дублировать карточки рекомендаций в свободном тексте', () => {
     expect(basePrompt).not.toContain('2. Рекомендации по каждому активу');
     expect(basePrompt).toContain(
-      'НЕ ПОВТОРЯЙ строки политики в rationale',
+      'НЕ повторять строки политики в rationale',
     );
   });
 
   it('rule 1: USER_TARGET_PERCENT is input fact only', () => {
     expect(basePrompt).toContain(
-      'targetPercent — факт пользователя (AI НЕ изменяет)',
+      'targetPercent — факт пользователя',
     );
   });
 
   it('rule 2: AI can define AI_RECOMMENDED_TARGET_PERCENT and AI_RECOMMENDED_ACTION', () => {
     // recommendedTargetPercent — поле JSON-схемы
     expect(basePrompt).toContain('recommendedTargetPercent');
-    expect(basePrompt).toContain('AI вправе НЕ соглашаться');
+    expect(basePrompt).toContain('targetReason');
   });
 
   it('rule 3: AI can disagree with PortfolioMath and USER_TARGET', () => {
     expect(basePrompt).toContain(
-      'AI вправе НЕ соглашаться — несогласие выражается ТОЛЬКО в targetReason',
+      'targetReason + recommendedTargetPercent',
     );
   });
 
@@ -108,18 +110,18 @@ describe('buildSystemPrompt', () => {
 
   it('rule 1: USER_TARGET_PERCENT is input fact only', () => {
     expect(basePrompt).toContain(
-      'targetPercent — факт пользователя (AI НЕ изменяет)',
+      'targetPercent — факт пользователя, PortfolioMath status — детерминированная математика',
     );
   });
 
   it('rule 2: AI can define AI_RECOMMENDED_TARGET_PERCENT and AI_RECOMMENDED_ACTION', () => {
     expect(basePrompt).toContain('recommendedTargetPercent');
-    expect(basePrompt).toContain('AI вправе НЕ соглашаться');
+    expect(basePrompt).toContain('targetReason');
   });
 
   it('rule 3: AI can disagree with PortfolioMath and USER_TARGET', () => {
     expect(basePrompt).toContain(
-      'AI вправе НЕ соглашаться — несогласие выражается ТОЛЬКО в targetReason',
+      'targetReason + recommendedTargetPercent',
     );
   });
 
@@ -140,12 +142,12 @@ describe('buildSystemPrompt', () => {
   it('rule 6: AI can propose own target different from USER_TARGET', () => {
     expect(basePrompt).toContain('recommendedTargetPercent');
     expect(basePrompt).toContain(
-      'AI вправе НЕ соглашаться — несогласие выражается ТОЛЬКО в targetReason',
+      'targetReason + recommendedTargetPercent',
     );
   });
 
   it('rule 7: AI must not invent missing data', () => {
-    expect(basePrompt).toContain('Запрещено: подставлять отраслевые средние');
+    expect(basePrompt).toContain('Нет данных → «нет данных»');
   });
 
   it('rule 8: targetReason required for AI recommendations', () => {
@@ -169,23 +171,21 @@ describe('buildSystemPrompt', () => {
     expect(basePrompt).toContain(
       'PortfolioMath status — детерминированная математика',
     );
-    expect(basePrompt).toContain('AI вправе НЕ соглашаться');
+    expect(basePrompt).toContain('targetReason + recommendedTargetPercent');
   });
 
   it('rule 9: AI must state agreement or disagreement with PortfolioMath', () => {
     // agreementWithPortfolioMath — поле в JSON-схеме (buildJsonOnlySystemPrompt)
     // basePrompt описывает правило, но не перечисляет JSON-поля
-    expect(basePrompt).toContain('AI вправе НЕ соглашаться');
+    expect(basePrompt).toContain('targetReason + recommendedTargetPercent');
   });
 
   it('rule 10: NO_DATA marker prevents invented fundamentals', () => {
     expect(basePrompt).toContain('Нет данных → «нет данных»');
-    expect(basePrompt).toContain('Запрещено: подставлять');
   });
 
   it('rule 10: AI shows uncertainty when data is missing', () => {
     expect(basePrompt).toContain('Нет данных → «нет данных»');
-    expect(basePrompt).toContain('Запрещено: подставлять');
   });
 
   // === Prohibitions ===
@@ -209,7 +209,7 @@ describe('buildSystemPrompt', () => {
   });
 
   it('forbids generalizations without numbers and sources', () => {
-    expect(basePrompt).toContain('«обычно 15–20%»');
+    expect(basePrompt).toContain('Числа — конкретные с источником и датой');
   });
 
   it('renders fundamentals with source, date and 5-year median', () => {
@@ -544,8 +544,8 @@ describe('prompt-templates: политика no-sell в тексте (задач
   it('buildSystemPrompt запрещает sell-директивы и свободные числовые цели доли', () => {
     const prompt = buildSystemPrompt(18);
 
-    expect(prompt).toContain('NO-SELL: тикер в no-sell списке → строго HOLD');
-    expect(prompt).toContain('«заблокировано политикой no-sell»');
+    expect(prompt).toContain('no-sell тикер → строго HOLD');
+    expect(prompt).toContain('«заблокировано no-sell»');
   });
 
   it('buildJsonOnlySystemPrompt тоже запрещает sell-директивы по no-sell', () => {

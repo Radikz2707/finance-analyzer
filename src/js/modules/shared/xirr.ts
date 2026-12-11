@@ -96,7 +96,7 @@ function bisectXirr(
 /**
  * Построить поток CF для XIRR полного портфеля.
  * - Каждый взнос: положительный CF на дату взноса
- * - Выводы: отрицательный CF на дату последней записи (без дат — в конец)
+ * - Выводы: отрицательный CF на дату вывода (если дата есть) или в конец
  * - Финальная точка: отрицательный CF = -(рыночная + кэш) на сегодня
  */
 export function buildCashFlowsForXirr(
@@ -105,6 +105,7 @@ export function buildCashFlowsForXirr(
   marketValue: number,
   cash: number,
   today: Date,
+  withdrawalsWithDates?: Array<{ value: number; date: Date }>,
 ): XirrCashFlow[] {
   const flows: XirrCashFlow[] = [];
 
@@ -113,8 +114,12 @@ export function buildCashFlowsForXirr(
     flows.push({ date: d.date, amount: d.value });
   }
 
-  // Выводы — отрицательный CF (без дат, ставим в конец)
-  if (totalWithdrawals > 0) {
+  // Выводы — отрицательный CF с датами (если есть) или в конец
+  if (withdrawalsWithDates && withdrawalsWithDates.length > 0) {
+    for (const w of withdrawalsWithDates) {
+      flows.push({ date: w.date, amount: -w.value });
+    }
+  } else if (totalWithdrawals > 0) {
     flows.push({ date: today, amount: -totalWithdrawals });
   }
 
@@ -193,6 +198,8 @@ export function calculateXirr(
   plzlCurrentMarketValue?: number,
   /** Опционально: true если выводы имеют даты в источнике */
   withdrawalsHaveDates?: boolean,
+  /** Опционально: выводы с датами для точного XIRR */
+  withdrawalsWithDates?: Array<{ value: number; date: Date }>,
 ): XirrResult {
   const flows = buildCashFlowsForXirr(
     allDeposits,
@@ -200,6 +207,7 @@ export function calculateXirr(
     marketValue,
     cash,
     today,
+    withdrawalsWithDates,
   );
 
   const { rate, npv, reason } = bisectXirr(flows, today);
@@ -244,8 +252,6 @@ export function calculateXirr(
       };
 
       // Проверка корректности: XIRR_без_PLZL > XIRR_полный
-      // PLZL — крупнейший источник убытка, поэтому исключение должно
-      // улучшать доходность
       if (
         xirrWithoutPlzl.rate !== null &&
         result.rate !== null &&
@@ -253,7 +259,6 @@ export function calculateXirr(
       ) {
         result.withoutPlzl = xirrWithoutPlzl;
       } else {
-        // Метод не дал ожидаемого результата — не выводим ложную цифру
         console.warn(
           `[XIRR] Без PLZL: ${xirrWithoutPlzl.rate?.toFixed(2) ?? 'н/д'}% ` +
             `не > полный ${result.rate?.toFixed(2) ?? 'н/д'}% — не выводим`,

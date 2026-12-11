@@ -220,6 +220,8 @@ export interface HistoricalTradesData {
   lastYearDeposits: number;
   /** Все взносы с датами для расчёта XIRR */
   allDeposits: Array<{ value: number; date: Date }>;
+  /** Выводы с датами из журнала сделок (для XIRR) */
+  withdrawalsWithDates?: Array<{ value: number; date: Date }>;
   /** Рыночная стоимость портфеля (сумма рыночных стоимостей всех позиций + кэш) */
   totalMarketValue?: number;
   /** Выплаты: реинвест + комиссии (201 835,33) — СТРОГО из книги, БЕЗ NKD */
@@ -1040,6 +1042,7 @@ export class DataAgent extends AgentBase {
         currentYearDeposits: historicalTrades.currentYearDeposits || 0,
         lastYearDeposits: historicalTrades.lastYearDeposits || 0,
         allDeposits: historicalTrades.allDeposits || [],
+        withdrawalsWithDates: historicalTrades.withdrawalsWithDates || [],
       totalMarketValue: this.parser.cachedTotalMarketValue,
       totalUnrealizedPnL: this.parser.cachedTotalUnrealizedPnL,
       totalPayouts: this.parser.cachedTotalPayouts,
@@ -1081,7 +1084,7 @@ export class DataAgent extends AgentBase {
       ' cachedTotalUnrealizedPnL=' + this.parser.cachedTotalUnrealizedPnL,
     );
 
-    // ─── XIRR: расчёт годовой доходности ───
+    // ─── XIRR: расчёт годовой доходности по датам журнала сделок ───
     try {
       const marketValue = assets.reduce(
         (sum, a) => sum + (a.quantity ?? 0) * (a.currentPrice ?? 0),
@@ -1090,15 +1093,27 @@ export class DataAgent extends AgentBase {
       const cash = macroGoals.freeCash ?? 0;
       const today = new Date();
 
+      const allDeposits = historicalTrades.allDeposits || [];
+      const withdrawalsWithDates = historicalTrades.withdrawalsWithDates || [];
+
+      // Извлекаем покупки PLZL из allDeposits (отрицательные взносы)
+      const plzlPurchaseFlows = allDeposits.filter(
+        (d) => d.value < 0,
+      );
+      const plzlCurrentMarketValue = aggregated.find(
+        (a) => a.ticker.toUpperCase() === 'PLZL',
+      )?.totalLiquidationValue ?? 0;
+
       const xirr = calculateXirr(
-        historicalTrades.allDeposits || [],
+        allDeposits,
         historicalTrades.totalWithdrawalsSum || 0,
         marketValue,
         cash,
         today,
-        undefined, // plzlPurchaseFlows
-        undefined, // plzlCurrentMarketValue
-        false, // withdrawalsHaveDates — выводы агрегированы без дат
+        plzlPurchaseFlows.length > 0 ? plzlPurchaseFlows : undefined,
+        plzlCurrentMarketValue > 0 ? plzlCurrentMarketValue : undefined,
+        withdrawalsWithDates.length > 0,
+        withdrawalsWithDates.length > 0 ? withdrawalsWithDates : undefined,
       );
 
       // Логируем поток CF для отладки
@@ -1107,7 +1122,9 @@ export class DataAgent extends AgentBase {
         .join('; ');
       this.log.info(`[XIRR] Поток CF: ${cfSummary}`);
       this.log.info(
-        `[XIRR] Доходность: ${xirr.rate !== null ? xirr.rate.toFixed(2) + '%' : 'н/д'}, причина: ${xirr.reason}`,
+        `[XIRR] Доходность: ${xirr.rate !== null ? xirr.rate.toFixed(2) + '%' : 'н/д'}, ` +
+          `точек: ${xirr.cashFlows.length}, NPV: ${xirr.npv.toFixed(2)}₽, ` +
+          `причина: ${xirr.reason}`,
       );
 
       output.xirr = xirr;

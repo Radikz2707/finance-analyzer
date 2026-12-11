@@ -34,4 +34,4 @@
  * сборщиком — как и в ollama-client.ts).
  */
 export const OLLAMA_MODEL_NAME: string =
-  process.env.OLLAMA_MODEL || 'qwen3.6:35b-a3b';
+  process.env.OLLAMA_MODEL || 'qwen4:35b-a3b';

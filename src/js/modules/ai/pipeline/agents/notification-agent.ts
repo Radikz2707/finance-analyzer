@@ -42,7 +42,6 @@ import {
 } from '../../../ai/ai-advisor/policy-text-guard.js';
 import { PortfolioConfig } from '../../../../config/portfolio-config.js';
 import { loadUserPolicy } from '../../../../config/user-policy.js';
-import { flush as flushDiagnosticLogs } from '../../../ai/ai-advisor/diagnostic-log-collector.js';
 import { AgentBase } from '../agent/agent-base.js';
 import type { AgentConfig } from '../agent/types.js';
 import type { PortfolioIncome } from './analysis-agent.js';
@@ -609,10 +608,8 @@ export class NotificationAgent extends AgentBase {
         marketValueUnavailable,
         marketValueWarningHtml,
         totalInvested: data.investedFunds.totalNet,
-        resultC10: data.historicalTrades.profitC10,
         profitC11: totalNetProfitRub,
         investedNet: data.investedFunds.totalNet,
-        c10Color: data.historicalTrades.profitC10 >= 0 ? '#56d364' : '#ff7b72',
         c11Color: totalNetProfitRub >= 0 ? '#56d364' : '#ff7b72',
         // ИСПРАВЛЕНИЕ P1: используем реальную ставку ЦБ из data.cbrRateData
         cbrRate: data.cbrRateData?.rate ?? 0,
@@ -752,6 +749,12 @@ export class NotificationAgent extends AgentBase {
         '\n';
     }
 
+    // Единая формула «Итого чистый доход» для MD и HTML:
+    // купоны LTM чистые + дивиденды LTM чистые. НКД — часть стоимости облигаций,
+    // а не денежный поток, поэтому в доход не включается.
+    const totalIncomeNet =
+      (income.totalCouponsNet ?? 0) + income.totalDivsNet;
+
     const mdData = getMarkdownTemplate(
       new Date().toLocaleDateString('ru-RU'),
       marketValueUnavailable ? '—' : totalVal.toLocaleString('ru-RU'),
@@ -763,33 +766,19 @@ export class NotificationAgent extends AgentBase {
         '\n' +
         priceAlertsMd +
         '\n\n### 💰 Доходность портфеля: НКД и дивиденды\n' +
-        `* НКД по облигациям: **${income.totalNkd.toLocaleString('ru-RU')} ₽**\n` +
+        `* НКД по облигациям: **${income.totalNkd.toLocaleString('ru-RU')} ₽** (накопленный купонный доход, не денежный поток)\n` +
         (income.totalCouponsGross
-          ? `* Купоны LTM (по графику MOEX ISS, чистые): **${(income.totalCouponsNet ?? 0).toLocaleString('ru-RU')} ₽** ` +
+          ? `* Купоны LTM (начислено по графику MOEX ISS, прогноз): **${(income.totalCouponsNet ?? 0).toLocaleString('ru-RU')} ₽ чистые** ` +
             `(грязные ${income.totalCouponsGross.toLocaleString('ru-RU')} ₽, ${income.couponBonds?.length ?? 0} бумаг, статус ${income.couponStatus ?? '—'})\n` +
             (income.couponWarnings && income.couponWarnings.length > 0
               ? income.couponWarnings.map((w) => `  ⚠️ ${w}`).join('\n') + '\n'
               : '')
           : '') +
-        `* Фактические купоны по облигациям: **${income.stocks
-          .filter((s) => s.kind !== 'LTM')
-          .reduce((sum, s) => sum + s.grossIncome, 0)
-          .toLocaleString('ru-RU')} ₽**\n` +
-        `* Дивиденды LTM (чистые, после НДФЛ ${Math.round(PortfolioConfig.tax.dividendNdflRate * 100)}%): **${dividendText(income.totalDivsNet)}**${dividendStatusNote}\n` +
+        `* Дивиденды LTM (оценка по SMARTLAB/MOEX, чистые, после НДФЛ ${Math.round(PortfolioConfig.tax.dividendNdflRate * 100)}%): **${dividendText(income.totalDivsNet)}**${dividendStatusNote}\n` +
         ((income.declaredDivs ?? 0) > 0
           ? `* Объявленные будущие дивиденды (чистые): **${(income.declaredDivsNet ?? 0).toLocaleString('ru-RU')} ₽**\n`
           : '') +
-        `* Итого чистый доход: **${(income.totalNkd + (income.totalCouponsNet ?? 0) + income.totalDivsNet).toLocaleString('ru-RU')} ₽** ` +
-        `(НКД ${income.totalNkd.toLocaleString('ru-RU')} ₽` +
-        (income.totalCouponsNet
-          ? ` + купоны LTM ${(income.totalCouponsNet ?? 0).toLocaleString('ru-RU')} ₽`
-          : '') +
-        ` + дивиденды LTM ${income.totalDivsNet.toLocaleString('ru-RU')} ₽)` +
-        (income.dividendDataStatus === 'UNAVAILABLE' ||
-        income.dividendDataStatus === 'EMPTY'
-          ? ' — дивидендная часть не подтверждена'
-          : '') +
-        '\n' +
+        `* Итого чистый доход (купоны LTM чистые + дивиденды LTM чистые): **${totalIncomeNet.toLocaleString('ru-RU')} ₽**\n` +
         (income.stocks.length > 0
           ? '* Дивидендные позиции:\n' +
             income.stocks
@@ -830,21 +819,8 @@ export class NotificationAgent extends AgentBase {
 
     // Новостной фон убран — не несёт практической ценности для пользователя
 
-    // Добавляем технические логи из диагностического конвейера
-    const diagnosticLogsMd = flushDiagnosticLogs();
-    if (diagnosticLogsMd) {
-      md += '\n\n---\n\n';
-      md += diagnosticLogsMd;
-    } else {
-      // Если коллектор пуст — добавляем хотя бы [BUILD]
-      md += '\n\n---\n\n';
-      md += '## 🔧 Технические логи (диагностика конвейера)\n\n';
-      md += '> Ниже — фактические строки из диагностического конвейера.\n\n';
-      md += '| Метка | Сообщение |\n';
-      md += '|-------|-----------|\n';
-      md += '| `BUILD` | ' + getBuildId() + ' |\n';
-      md += '\nВсего записей: 1\n\n';
-    }
+    // Технические логи конвейера НЕ выводятся в отчёт для инвестора.
+    // flushDiagnosticLogs() вызывается только из CLI-контура для отладки.
 
     // Предупреждения валидации (FACT_CHECK, DIRECTION_CONFLICT, HALLUCINATION_REMOVAL)
     if (ai.validationWarnings.length > 0) {
@@ -896,7 +872,10 @@ export class NotificationAgent extends AgentBase {
   private buildIncomeWidgetHtml(income: PortfolioIncome): string {
     const fmt = (n: number): string => n.toLocaleString('ru-RU');
     const taxRate = PortfolioConfig.tax.dividendNdflRate;
-    const totalNet = income.totalNkd + income.totalDivsNet;
+    // Единая формула: купоны LTM чистые + дивиденды LTM чистые.
+    // НКД не входит в доход — это часть стоимости облигации.
+    const totalIncomeNet =
+      (income.totalCouponsNet ?? 0) + income.totalDivsNet;
     // Fail-closed: при недоступности источника показываем статус, не «0 ₽».
     const dividendText = (value: number): string => {
       if (income.dividendDataStatus === 'UNAVAILABLE') return 'недоступно';
@@ -919,7 +898,7 @@ export class NotificationAgent extends AgentBase {
 
     console.log(
       `[DIVIDENDS_TILE] positions=${income.stocks.length} ` +
-        `status=${income.dividendDataStatus ?? 'OK'} totalNet=${totalNet}`,
+        `status=${income.dividendDataStatus ?? 'OK'} totalNet=${totalIncomeNet}`,
     );
 
     let html =
@@ -928,17 +907,23 @@ export class NotificationAgent extends AgentBase {
       '<div style="margin-bottom:15px;padding:15px;background:#161b22;border:1px solid #30363d;border-radius:6px;page-break-inside:avoid;break-inside:avoid;">' +
       '<h3 style="margin:0 0 12px 0;font-size:14px;color:#fff;border-bottom:1px solid #30363d;padding-bottom:8px;">' +
       '💰 Доходность портфеля: НКД и дивиденды</h3>' +
-      '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px;">' +
+      '<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:12px;">' +
       card(
         'НКД (облигации)',
         fmt(income.totalNkd) + ' ₽',
-        'накопленный купонный доход',
+        'накопленный купонный доход (не денежный поток)',
         '#e3b341',
+      ) +
+      card(
+        'Купоны LTM чистые',
+        fmt(income.totalCouponsNet ?? 0) + ' ₽',
+        'начислено по графику (прогноз)',
+        '#58a6ff',
       ) +
       card(
         'Дивиденды LTM грязные',
         dividendText(income.totalDivs),
-        dividendSub('полученные, до налога'),
+        dividendSub('оценка по SMARTLAB/MOEX, до налога'),
         income.dividendDataStatus === 'OK' ||
           income.dividendDataStatus === 'MIXED' ||
           income.dividendDataStatus == null
@@ -957,8 +942,8 @@ export class NotificationAgent extends AgentBase {
       ) +
       card(
         'Итого чистый доход',
-        fmt(totalNet) + ' ₽',
-        'НКД + дивиденды LTM',
+        fmt(totalIncomeNet) + ' ₽',
+        'купоны LTM чистые + дивиденды LTM чистые',
         '#58a6ff',
       ) +
       '</div>';
@@ -1614,7 +1599,7 @@ export class NotificationAgent extends AgentBase {
         (rec as { ratingTotal?: number | null }).ratingTotal
         ?? quoteData?.ratingTotal
         ?? null;
-      const rangePosition =
+      let rangePosition =
         (rec as { rangePosition?: number | null }).rangePosition
         ?? quoteData?.rangePosition
         ?? null;
@@ -1631,6 +1616,14 @@ export class NotificationAgent extends AgentBase {
         ?? quoteData?.ratingVolume
         ?? null;
 
+      // B24: нормализуем rangePosition — Excel хранит проценты как доли (0,23 → 23)
+      if (
+        rangePosition != null &&
+        rangePosition > 0 &&
+        rangePosition < 1
+      ) {
+        rangePosition = rangePosition * 100;
+      }
       // B24: вычисляем rangePosition из min/max/current если не задан явно
       let computedRangePosition: number | null = rangePosition;
       if (computedRangePosition == null || computedRangePosition <= 0) {
@@ -1923,11 +1916,19 @@ export class NotificationAgent extends AgentBase {
       const maxPrice = q.maxPrice ?? null;
       const currentPrice = q.currentPrice ?? null;
       const ratingTotal = q.ratingTotal ?? null;
-      const explicitRangePosition = q.rangePosition ?? null;
+      let explicitRangePosition = q.rangePosition ?? null;
       const excelEntrySignal = q.entrySignal ?? null;
       const ratingDynamic = q.ratingDynamic ?? null;
       const ratingVolume = q.ratingVolume ?? null;
 
+      // B24: нормализуем rangePosition — Excel хранит проценты как доли (0,23 → 23)
+      if (
+        explicitRangePosition != null &&
+        explicitRangePosition > 0 &&
+        explicitRangePosition < 1
+      ) {
+        explicitRangePosition = explicitRangePosition * 100;
+      }
       // B24: вычисляем rangePosition из min/max/current если не задан явно
       let rangePosition: number | null = explicitRangePosition;
       if (rangePosition == null || rangePosition <= 0) {

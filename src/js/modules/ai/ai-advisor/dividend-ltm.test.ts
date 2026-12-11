@@ -95,14 +95,15 @@ describe('computeLtmDividends — окно 13 месяцев', () => {
   const now = new Date('2026-11-18T00:00:00.000Z');
 
   it('PLZL → 121,85 ₽/акция LTM (сверка со smart-lab)', () => {
+    const latestDivDate = '2026-06-01';
     const result = computeLtmDividends(
-      [record('2026-06-01', 30), record('2025-12-15', 91.85)],
+      [record(latestDivDate, 30), record('2025-12-15', 91.85)],
       now,
     );
 
     expect(result.ltmPerShare).toBe(121.85);
     expect(result.count).toBe(2);
-    expect(result.asOf).toBe('2026-06-01');
+    expect(result.asOf).toBe(latestDivDate);
   });
 
   it('SBER и TATN — по фактическим выплатам в окне', () => {

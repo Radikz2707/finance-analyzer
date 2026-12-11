@@ -16,6 +16,7 @@ import {
   isSellBlockedByPolicy,
   type PolicyLike,
 } from './policy-text-guard.js';
+import { stripNonAsciiChars } from './narrative-sanitizer.js';
 
 // ============================================================================
 // Типы
@@ -234,7 +235,9 @@ const HALLUCINATED_PRICE_PATTERNS: RegExp[] = [
  */
 const HALLUCINATED_QUANTITY_PATTERNS: RegExp[] = [
   // "[ТИКЕР]: [число] шт" или "[ТИКЕР] — 100 шт"
-  /([A-Z]{2,8})\s*[:\u2014]\s*([\d\s]+)\s*шт/gi,
+  /([A-Z]{2,8})\s*[:\u2014]\s*([^\s]+?)\s*шт/gi,
+  // "[ТИКЕР] — [число] шт" (санитайзер заменяет — на пробел)
+  /([A-Z]{2,8})\s+([^\s]+?)\s*шт/gi,
   // "количество [ТИКЕР]: [число]"
   /(?:количество|qty|quantity)\s+(?:[A-Z]{2,8})\s*[:=]\s*[\d\s]+/gi,
   // "[число] бумаг [ТИКЕР]"
@@ -247,7 +250,10 @@ const HALLUCINATED_QUANTITY_PATTERNS: RegExp[] = [
  */
 const HALLUCINATED_AMOUNT_PATTERNS: RegExp[] = [
   // "[ТИКЕР]: [число] ₽" (сумма в рублях без контекста)
-  /([A-Z]{2,8})\s*[:\u2014]\s*([\d\s,.]+)\s*₽(?!\s*(?:шт|руб\.))/gi,
+  // [^₽]+? — нежадно, останавливается на первом ₽
+  /([A-Z]{2,8})\s*[:\u2014]\s*([^₽]+?)\s*₽(?!\s*(?:шт|руб\.))/gi,
+  // "[ТИКЕР] — [число] ₽" (санитайзер заменяет — на пробел)
+  /([A-Z]{2,8})\s+([^₽]+?)\s*₽(?!\s*(?:шт|руб\.))/gi,
   // "сумма [ТИКЕР]: [число] ₽"
   /(?:сумма|amount)\s+(?:[A-Z]{2,8})\s*[:=]\s*[\d\s,.]+₽/gi,
   // "на сумму [число] ₽" (AI генерирует суммы сделок)
@@ -817,6 +823,52 @@ export function validateNumericComparisons(
 // ============================================================================
 
 /**
+ * Проверяет, что два ярлыка относятся к одной метрике,
+ * сравнивая пересечение значимых слов.
+ *
+ * B29 fix: вместо includes() — пересечение слов.
+ * Примеры:
+ *   "чистый итог" ↔ "чистый итог" → true  (полное совпадение)
+ *   "чистый итог" ↔ "чистый"        → true  (подмножество)
+ *   "акции"       ↔ "irao 0,5%"     → false (нет пересечения)
+ *   "дивидендная доходность" ↔ "дивидендная доходность 14" → true
+ */
+function labelsOverlap(a: string, b: string): boolean {
+  const wordsA = a
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !stopWordsInternal.has(w));
+  const wordsB = b
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !stopWordsInternal.has(w));
+
+  if (wordsA.length === 0 || wordsB.length === 0) return false;
+
+  // Полное или частичное пересечение
+  for (const wa of wordsA) {
+    for (const wb of wordsB) {
+      if (wa === wb || wa.includes(wb) || wb.includes(wa)) return true;
+    }
+  }
+  return false;
+}
+
+// Внутренний набор стоп-слов для labelsOverlap (дублирует stopWords,
+// но доступен до вызова validateNarrativeNumbersAgainstHeaders).
+const stopWordsInternal = new Set([
+  'на', 'в', 'и', 'к', 'по', 'за', 'о', 'об', 'из', 'для', 'с', 'у',
+  'от', 'до', 'но', 'ноа', 'ноя', 'дек', 'янв', 'фев', 'мар', 'апр',
+  'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'роэ', 'roe', 'ytm',
+  'текущ', 'целев', 'предел', 'дивидендн', 'l', 'p',
+  'акции', 'облигации', 'акция', 'облигация', 'кэш', 'деньг',
+]);
+
+/**
  * B29: FACT_CHECK — числа ≥10K в нарративе сверяются с метриками шапки.
  *
  * Правило: mismatch только при совпадении ярлыка нарративного числа
@@ -834,18 +886,49 @@ export function validateNarrativeNumbersAgainstHeaders(
 ): Array<{ number: string; type: 'rub' | 'pct'; reason: string }> {
   const mismatches: Array<{ number: string; type: 'rub' | 'pct'; reason: string }> = [];
 
+  // B29: header — текст до первого \n, или до первого "." (первое предложение),
+  // или первые 100 символов. Остальное — нарратив.
+  let headerLine: string;
+  let narrative: string;
+  if (text.includes('\n')) {
+    headerLine = text.slice(0, text.indexOf('\n'));
+    narrative = text.slice(text.indexOf('\n') + 1);
+  } else {
+    const firstDot = text.indexOf('.');
+    if (firstDot > 0) {
+      headerLine = text.slice(0, firstDot + 1); // включая "."
+      narrative = text.slice(firstDot + 1);
+    } else {
+      headerLine = text;
+      narrative = '';
+    }
+  }
+
   // B29: стоп-слова для фильтра коротких ярлыков
+  // ВКЛЮЧАЯ категорные ярлыки шапки (акции, облигации) и контекстные маркеры
+  // нарративных процентов (текущая, целевая, пределе, roe, дивидендная, ytm).
+  // Без этого «акции» из шапки «Акции: 32.21%» ложно совпадает с долями
+  // отдельных тикеров в предложении «irao 0,5%, tatn 6,3%».
   const stopWords = new Set([
-    'на', 'в', 'и', 'роэ', 'roe', 'ytm', 'к', 'по', 'за', 'о', 'об',
-    'из', 'для', 'с', 'у', 'от', 'до', 'но', 'ноа', 'ноя', 'дек',
-    'янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт',
+    // Предлоги и союзы
+    'на', 'в', 'и', 'к', 'по', 'за', 'о', 'об', 'из', 'для', 'с', 'у',
+    'от', 'до', 'но',
+    // Месяцы
+    'ноа', 'ноя', 'дек', 'янв', 'фев', 'мар', 'апр', 'май', 'июн',
+    'июл', 'авг', 'сен', 'окт',
+    // Категорные ярлыки шапки — не должны сверяться с нарративными процентами
+    'акции', 'облигации', 'акция', 'облигация', 'каша', 'кэш', 'деньг',
+    // Контекстные маркеры нарративных процентов
+    'текущ', 'целев', 'предел', 'роэ', 'roe', 'ytm', 'дивидендн',
+    // Одиночные буквы-ярлыки (l, p и т.п. — мусор из AI)
+    'l', 'p',
   ]);
 
-  // 1. Извлекаем header-метрику с ярлыком
+  // 1. Извлекаем header-метрику с ярлыком — ТОЛЬКО из header-строки
   const headerMetrics: Array<{ label: string; value: number }> = [];
   const headerRubPattern = /([А-Яа-яA-Z\s]{2,30})\s*([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)(?:\s*₽)?/g;
   let hMatch;
-  while ((hMatch = headerRubPattern.exec(text)) !== null) {
+  while ((hMatch = headerRubPattern.exec(headerLine)) !== null) {
     const rawLabel = hMatch[1]?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
     const rawNumber = hMatch[2]?.replace(/\u2212/g, '-').replace(/\s/g, '').replace(',', '.') ?? '0';
     const val = Math.abs(Number.parseFloat(rawNumber));
@@ -853,18 +936,25 @@ export function validateNarrativeNumbersAgainstHeaders(
       // B29: отбрасываем короткие ярлыки
       const words = rawLabel.split(/\s+/).filter((w) => w.length > 1 && !stopWords.has(w));
       if (words.length < 2) continue;
+      // B29: отбрасываем однословные категорные ярлыки (акции, облигации) —
+      // они не могут быть уникальным идентификатором метрики.
+      if (words.length === 1 && stopWordsInternal.has(words[0]!)) continue;
       headerMetrics.push({ label: rawLabel, value: val });
     }
   }
 
-  // 2. Извлекаем header-проценты с ярлыками
+  // 2. Извлекаем header-проценты с ярлыками — ТОЛЬКО из header-строки
   const headerPctMetrics: Array<{ label: string; value: number }> = [];
   const headerPctPattern = /([А-Яа-яA-Z\s]{2,30})\s*([−-]?\d+(?:[.,]\d{1,2})?)\s*%/g;
-  while ((hMatch = headerPctPattern.exec(text)) !== null) {
+  while ((hMatch = headerPctPattern.exec(headerLine)) !== null) {
     const rawLabel = hMatch[1]?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
     const rawPct = hMatch[2]?.replace(/\u2212/g, '-').replace(',', '.') ?? '0';
     const val = Number.parseFloat(rawPct);
     if (Number.isFinite(val) && rawLabel.length > 0) {
+      // B29: отбрасываем однословные ярлыки — они не могут быть уникальными
+      // идентификаторами метрик (тикеры irao, plzl и т.п. из нарратива).
+      const pctWords = rawLabel.split(/\s+/).filter((w) => w.length > 1 && !stopWordsInternal.has(w));
+      if (pctWords.length < 2) continue;
       headerPctMetrics.push({ label: rawLabel, value: Math.abs(val) });
     }
   }
@@ -873,8 +963,9 @@ export function validateNarrativeNumbersAgainstHeaders(
   // Sentence-boundary matching: ярлык ищется ТОЛЬКО в том же предложении,
   // что и число. Разбивка по .  !  ?  \n — исключает мусорные привязки
   // типа «ключевая ставка цб составляет −201 835 ₽».
+  // Работаем только с нарративом (без header-строки).
   const rubPattern = /([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)\s*₽/g;
-  while ((hMatch = rubPattern.exec(text)) !== null) {
+  while ((hMatch = rubPattern.exec(narrative)) !== null) {
     const rawNumber = hMatch[1]?.replace(/\s/g, '').replace(/\u2212/g, '-').replace(',', '.') ?? '0';
     const numVal = Math.abs(Number.parseFloat(rawNumber));
     if (!Number.isFinite(numVal) || numVal < B21_PL_THRESHOLD_RUB) continue;
@@ -910,9 +1001,13 @@ export function validateNarrativeNumbersAgainstHeaders(
     const words = numLabel.split(/\s+/).filter((w) => w.length > 1 && !stopWords.has(w));
     if (words.length < 2) continue; // ярлык слишком короткий — пропускаем
 
-    // Ищем header с совпадающим ярлыком
+    // Ищем header с совпадающим ярлыком.
+    // B29 fix: вместо includes() — пересечение значимых слов.
+    // includes() порождал ложные срабатывания: «акции» из шапки
+    // совпадал с любым предложением, содержащим слово «акции»,
+    // даже если число относится к другому метрику (доля IRAO 0,5%).
     const matchingHeader = headerMetrics.find((hm) => {
-      return hm.label.includes(numLabel) || numLabel.includes(hm.label);
+      return labelsOverlap(hm.label, numLabel);
     });
     if (matchingHeader) {
       // Ярлык совпал — сверяем значения
@@ -929,8 +1024,9 @@ export function validateNarrativeNumbersAgainstHeaders(
   }
 
   // 4. Проценты: аналогично — только при совпадении ярлыка
+  // Работаем только с нарративом (без header-строки).
   const pctPattern = /([−-]?\d+(?:[.,]\d{1,2})?)\s*%/g;
-  while ((hMatch = pctPattern.exec(text)) !== null) {
+  while ((hMatch = pctPattern.exec(narrative)) !== null) {
     const rawPct = hMatch[1]?.replace(/\u2212/g, '-').replace(',', '.') ?? '0';
     const pctVal = Math.abs(Number.parseFloat(rawPct));
     if (!Number.isFinite(pctVal)) continue;
@@ -941,27 +1037,27 @@ export function validateNarrativeNumbersAgainstHeaders(
     let sentEnd = numIdx + hMatch[0]!.length;
 
     for (let i = numIdx - 1; i >= 0; i--) {
-      const ch = text[i];
+      const ch = narrative[i];
       if (ch === '.' || ch === '!' || ch === '?' || ch === '\n') {
         sentStart = i + 1;
         break;
       }
     }
-    for (let i = numIdx + hMatch[0]!.length; i < text.length; i++) {
-      const ch = text[i];
+    for (let i = numIdx + hMatch[0]!.length; i < narrative.length; i++) {
+      const ch = narrative[i];
       if (ch === '.' || ch === '!' || ch === '?' || ch === '\n') {
         sentEnd = i;
         break;
       }
     }
 
-    const sentence = text.slice(sentStart, sentEnd).trim().toLowerCase();
+    const sentence = narrative.slice(sentStart, sentEnd).trim().toLowerCase();
     const pctLabel = sentence.replace(/\s+/g, ' ').trim();
 
     if (!pctLabel) continue;
 
     const matchingPctHeader = headerPctMetrics.find((hm) => {
-      return hm.label.includes(pctLabel) || pctLabel.includes(hm.label);
+      return labelsOverlap(hm.label, pctLabel);
     });
     if (matchingPctHeader) {
       const tolerance = Math.max(0.1, matchingPctHeader.value * 0.01);
@@ -997,11 +1093,20 @@ export function postProcessAiText(
 ): PostProcessResult {
   const warnings: string[] = [];
 
-  // 0. Политика no-sell применяется к тексту ДО валидации направлений:
-  // иначе «Продавайте <тикер>» остаётся в отчёте и порождает ложный конфликт.
-  const policySafeText = applyPolicyToNarrative(aiText, assetsAnalysis, policy);
+  // 0.0. Убираем небайтовские символы (китайские иероглифы и т.п.)
+  // — артефакты генерации модели, не несущие смысла.
+  const asciiCleanText = stripNonAsciiChars(aiText);
+  if (asciiCleanText !== aiText) {
+    warnings.push(
+      '[NARRATIVE_CLEANUP] Удалены небайтовские символы (артефакты генерации модели)',
+    );
+  }
 
-  // 0.1. Пары чисел: «2,61 ниже 2,59» → «2,61 выше 2,59».
+  // 0.1. Политика no-sell применяется к тексту ДО валидации направлений:
+  // иначе «Продавайте <тикер>» остаётся в отчёте и порождает ложный конфликт.
+  const policySafeText = applyPolicyToNarrative(asciiCleanText, assetsAnalysis, policy);
+
+  // 0.2. Пары чисел: «2,61 ниже 2,59» → «2,61 выше 2,59».
   const numericComparisonValidation =
     validateNumericComparisons(policySafeText);
   if (numericComparisonValidation.corrections.length > 0) {
@@ -1086,13 +1191,14 @@ export function postProcessAiText(
     /прибыл/,
     /убыток/,
     /доход/,
-    /P&L/,
-    /PL/,
     /итогов/,
+    /результат/,
     /срез/,
     /просадк/,
     /дефицит/,
     /профицит/,
+    /P&L/,
+    /PL/,
     /PnL/i,
     /profit/i,
     /loss/i,
@@ -1126,8 +1232,8 @@ export function postProcessAiText(
       console.log(`[B21] SKIP: ${numberValue} < ${B21_PL_THRESHOLD_RUB}`);
       continue;
     }
-    const contextStart = Math.max(0, pLMatch.index - 40);
-    const contextEnd = Math.min(pLText.length, pLMatch.index + 40);
+    const contextStart = Math.max(0, pLMatch.index - 80);
+    const contextEnd = Math.min(pLText.length, pLMatch.index + 80);
     const context = pLText.slice(contextStart, contextEnd);
     const isLabeled = labeledPatterns.some((p) => p.test(context));
     console.log(`[B21] context="${context}" isLabeled=${isLabeled}`);

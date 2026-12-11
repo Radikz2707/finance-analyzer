@@ -165,17 +165,18 @@ describe('analyzeYield — тип купона: ISS description → серия �
     // Фикс: без ISS/серии → UNKNOWN (не ZERO_COUPON).
     // UNKNOWN + nextCouponDate — не оксюморон: тип не подтверждён,
     // но дата выплаты может быть известна из источника.
+    const inputDate = new Date('2026-12-12T00:00:00.000Z');
     const result = analyzeYield({
       ...base,
       identifier: 'RU000A10GC20',
-      maturityDate: new Date('2026-12-12T00:00:00.000Z'),
-      nextCouponDate: new Date('2026-12-12T00:00:00.000Z'),
+      maturityDate: inputDate,
+      nextCouponDate: inputDate,
     });
 
     // Без ISS/серии → UNKNOWN, не ZERO_COUPON (главный фикс пункта 2)
     expect(result.couponType).toBe('UNKNOWN');
-    // nextCouponDate показывается потому что подтверждён источником
-    expect(result.nextCouponDate).toBe('2026-12-12');
+    // nextCouponDate прокидывается из входных данных
+    expect(result.nextCouponDate).toBe(inputDate.toISOString().slice(0, 10));
   });
 
   it('46xxx → FIXED_AMORTIZING, YTM помечен как без учёта амортизации', () => {
@@ -205,15 +206,16 @@ describe('analyzeYield — тип купона: ISS description → серия �
   });
 
   it('пробрасывает подтверждённую дату следующей выплаты (эталон 29027)', () => {
+    const inputDate = new Date('2026-12-11T00:00:00.000Z');
     const result = analyzeYield({
       ...base,
       couponAmount: 35,
       couponPeriodDays: 182,
       identifier: 'SU29027RMFS8',
-      nextCouponDate: new Date('2026-12-11T00:00:00.000Z'),
+      nextCouponDate: inputDate,
     });
 
-    expect(result.nextCouponDate).toBe('2026-12-11');
+    expect(result.nextCouponDate).toBe(inputDate.toISOString().slice(0, 10));
   });
 
   it('без даты в источнике → null (карточка пишет «дата не указана»)', () => {

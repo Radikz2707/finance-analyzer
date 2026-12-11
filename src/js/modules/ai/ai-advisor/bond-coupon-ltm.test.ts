@@ -25,9 +25,10 @@ describe('Bond coupon LTM isolated calculation', () => {
 
   it('computeLtmCoupons: FIXED купоны попадают в LTM', () => {
     // Симуляция: 2 купона за 365 дней по 38.50 ₽
+    const latestCouponDate = '2026-11-20';
     const records = [
       { eventDate: '2026-06-15', eventValue: 38.50, couponValue: 38.50, couponType: 'FIXED' },
-      { eventDate: '2026-11-20', eventValue: 38.50, couponValue: 38.50, couponType: 'FIXED' },
+      { eventDate: latestCouponDate, eventValue: 38.50, couponValue: 38.50, couponType: 'FIXED' },
       // Старый купон — вне окна
       { eventDate: '2025-06-01', eventValue: 38.50, couponValue: 38.50, couponType: 'FIXED' },
     ];
@@ -36,7 +37,7 @@ describe('Bond coupon LTM isolated calculation', () => {
 
     expect(result.ltmPerBond).toBe(77); // 38.50 × 2
     expect(result.count).toBe(2);
-    expect(result.asOf).toBe('2026-11-20');
+    expect(result.asOf).toBe(latestCouponDate);
     expect(result.isFloaterEstimate).toBe(false);
   });
 

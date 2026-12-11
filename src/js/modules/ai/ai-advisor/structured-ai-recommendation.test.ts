@@ -1053,27 +1053,29 @@ describe('StructuredAIRecommendation', () => {
       };
     }
 
-    it('дата из Excel: карточка получает 11.02.2027 и источник EXCEL', () => {
+    it('дата из Excel: карточка получает дату и источник EXCEL', () => {
+      const fixtureDate = '2027-02-11';
       const card = buildBondCardInfo(
         createBondResult({
-          nextCouponDate: '2027-02-11',
+          nextCouponDate: fixtureDate,
           nextCouponDateSource: 'EXCEL',
         }),
       );
 
-      expect(card.nextCouponDate).toBe('2027-02-11');
+      expect(card.nextCouponDate).toBe(fixtureDate);
       expect(card.nextCouponDateSource).toBe('EXCEL');
     });
 
     it('дата из ISS помечается MOEX_ISS', () => {
+      const fixtureDate = '2026-12-11';
       const card = buildBondCardInfo(
         createBondResult({
-          nextCouponDate: '2026-12-11',
+          nextCouponDate: fixtureDate,
           nextCouponDateSource: 'MOEX_ISS',
         }),
       );
 
-      expect(card.nextCouponDate).toBe('2026-12-11');
+      expect(card.nextCouponDate).toBe(fixtureDate);
       expect(card.nextCouponDateSource).toBe('MOEX_ISS');
     });
 
