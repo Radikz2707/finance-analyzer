@@ -11,7 +11,7 @@ export const PortfolioConfig = {
   rebalance: {
     buyDeviationPct: 2,
     reduceDeviationPct: 3,
-    concentrationLimitPct: 20,
+    concentrationLimitPct: 10,
     singleAssetLimitPct: 20,
   } as const,
 

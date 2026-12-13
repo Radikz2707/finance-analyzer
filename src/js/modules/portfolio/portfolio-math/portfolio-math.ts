@@ -312,6 +312,10 @@ export class PortfolioMathModule {
     const { buyDeviationPct, reduceDeviationPct, concentrationLimitPct } =
       PortfolioConfig.rebalance;
 
+    // P1: Расчётная база включает свободный кэш, чтобы доли совпадали с Excel
+    // (в Excel: % актива = стоимость актива / (стоимость бумаг + кэш) × 100)
+    const totalAssetsWithCash = totalLiquidationValue + macro.freeCash;
+
     assets.forEach((asset) => {
       const nameUpper = asset.name.toUpperCase();
       if (
@@ -391,9 +395,10 @@ export class PortfolioMathModule {
 
       // ─── Диагностика: Excel % vs фактический % ───
       const assetValue = (asset.quantity ?? 0) * (asset.currentPrice ?? 0);
+      // P1: используем totalAssetsWithCash (с кэшем) как знаменатель
       const calculatedLiqPercent =
-        totalLiquidationValue > 0
-          ? (assetValue / totalLiquidationValue) * 100
+        totalAssetsWithCash > 0
+          ? (assetValue / totalAssetsWithCash) * 100
           : 0;
       const liqPercentDiscrepancy =
         asset.liquidationPercent - calculatedLiqPercent;
@@ -404,7 +409,7 @@ export class PortfolioMathModule {
             `фактический%=${calculatedLiqPercent.toFixed(2)}%, ` +
             `расхождение=${liqPercentDiscrepancy.toFixed(2)}%, ` +
             `assetValue=${Math.round(assetValue).toLocaleString('ru-RU')}₽, ` +
-            `totalLiq=${Math.round(totalLiquidationValue).toLocaleString('ru-RU')}₽`,
+            `totalAssetsWithCash=${Math.round(totalAssetsWithCash).toLocaleString('ru-RU')}₽`,
         );
       }
 
@@ -429,8 +434,9 @@ export class PortfolioMathModule {
         // (holdOnly уже проверен выше)
         status = 'EXIT';
         targetPercent = 0;
+        // P1: используем totalAssetsWithCash как базу
         deficitRub = Math.round(
-          (asset.liquidationPercent / 100) * totalLiquidationValue,
+          (asset.liquidationPercent / 100) * totalAssetsWithCash,
         );
       } else if (asset.targetPercent === 0 && asset.liquidationPercent === 0) {
         // Целевая 0 и текущая 0 → пропускаем (нет позиции)
@@ -439,14 +445,20 @@ export class PortfolioMathModule {
         // Целевая есть, но позиции нет → новый актив
         status = 'NEW';
         targetPercent = asset.targetPercent;
-        deficitRub = Math.round((targetPercent / 100) * totalLiquidationValue);
+        // P1: используем totalAssetsWithCash как базу
+        deficitRub = Math.round((targetPercent / 100) * totalAssetsWithCash);
       } else {
         // Оба значения > 0 → считаем отклонение
-        targetPercent = asset.targetPercent;
+        // P1: применяем лимит концентрации — ни один актив не выше 10%
+        const effectiveTargetPercent = Math.min(
+          asset.targetPercent,
+          concentrationLimitPct,
+        );
+        targetPercent = effectiveTargetPercent;
         // deviationPct: положительный → перебор (REDUCE), отрицательный → дефицит (BUY)
-        const deviationPct = asset.liquidationPercent - targetPercent;
-        // deficitRub: положительный = нужно докупить, отрицательный = можно продать
-        deficitRub = Math.round((-deviationPct / 100) * totalLiquidationValue);
+        const deviationPct = asset.liquidationPercent - effectiveTargetPercent;
+        // P1: deficitRub считаем от totalAssetsWithCash (с кэшем)
+        deficitRub = Math.round((-deviationPct / 100) * totalAssetsWithCash);
 
         // Защитный HOLD: позиция запрещена к продаже
         if (asset.holdOnly) {
@@ -503,7 +515,8 @@ export class PortfolioMathModule {
       }
 
       // ИСПРАВЛЕНИЕ Этап 2: диагностические поля для рублёвого дефицита
-      const deficitCalcBase = totalLiquidationValue;
+      // P1: используем totalAssetsWithCash (с кэшем) как базу
+      const deficitCalcBase = totalAssetsWithCash;
       // deficitPct: положительный = нужно докупить (BUY), отрицательный = можно продать (REDUCE)
       const deficitPct =
         targetPercent !== undefined
@@ -565,9 +578,10 @@ export class PortfolioMathModule {
     }
 
     // ─── D0-3: Разделение расчётный кэш vs фактический кэш ───
+    // P1: используем totalAssetsWithCash как знаменатель для консистентности
     const actualCashPercent =
-      totalLiquidationValue > 0
-        ? (macro.freeCash / totalLiquidationValue) * 100
+      totalAssetsWithCash > 0
+        ? (macro.freeCash / totalAssetsWithCash) * 100
         : 0;
     const cashDiscrepancy = cashReserve - actualCashPercent;
 

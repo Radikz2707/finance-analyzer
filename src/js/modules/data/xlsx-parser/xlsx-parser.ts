@@ -170,7 +170,8 @@ export interface BondReferenceData {
    */
   couponType?: CouponType;
   /** Источник подтверждения типа купона. */
-  couponTypeSource?: 'EXCEL' | 'MOEX_DESCRIPTION' | 'SMART_LAB';
+  couponTypeSource?:
+    'EXCEL' | 'MOEX_DESCRIPTION' | 'SMART_LAB' | 'OFZ_SERIES_FALLBACK';
   /** Сырое значение типа из ISS (например, «ОФЗ-ПК»). */
   couponTypeRaw?: string | null;
   /**
@@ -541,54 +542,79 @@ export class XlsxParserModule {
     // каждому превращал enrich в бесконечный цикл. Здесь — десятки позиций,
     // а fetchMoexBondQuote кэширует ответ.
     // Fallback: если MOEX недоступен — Smart-Lab.
-      let couponConfirmed = 0;
-      let couponConfirmedSmartLab = 0;
-      const couponPromises = Array.from(portfolioBonds).map(async (isin) => {
-        const bond = bondsMap.get(isin);
-        if (!bond) return;
-        if (bond.couponType && bond.couponType !== 'UNKNOWN') return;
-        // 1. Пробуем MOEX ISS
-        try {
-          const quote = await fetchMoexBondQuote(isin);
-          const info = quote?.couponTypeInfo;
-          if (info && info.type !== 'UNKNOWN') {
-            bond.couponType = info.type;
-            bond.couponTypeSource = 'MOEX_DESCRIPTION';
-            bond.couponTypeRaw = info.raw;
-            couponConfirmed++;
-            return;
-          }
-        } catch {
-          // MOEX недоступен — пробуем Smart-Lab
+    let couponConfirmed = 0;
+    let couponConfirmedSmartLab = 0;
+    const couponConfirmedOzFallback = 0;
+    const couponPromises = Array.from(portfolioBonds).map(async (isin) => {
+      const bond = bondsMap.get(isin);
+      if (!bond) return;
+      if (bond.couponType && bond.couponType !== 'UNKNOWN') return;
+      // 1. Пробуем MOEX ISS
+      try {
+        const quote = await fetchMoexBondQuote(isin);
+        const info = quote?.couponTypeInfo;
+        if (info && info.type !== 'UNKNOWN') {
+          bond.couponType = info.type;
+          bond.couponTypeSource = 'MOEX_DESCRIPTION';
+          bond.couponTypeRaw = info.raw;
+          couponConfirmed++;
+          return;
         }
-        // 2. Fallback: Smart-Lab (bondType из заголовка страницы)
-        try {
-          const { fetchSmartLabBondByIsin } =
-            await import('../../api/smart-lab-api/smart-lab-api.js');
-          const smartlab = await fetchSmartLabBondByIsin(isin);
-          if (smartlab && smartlab.bondType) {
-            const bt = smartlab.bondType.toLowerCase();
-            let couponType: CouponType | null = null;
-            if (bt.includes('фикс')) couponType = 'FIXED';
-            else if (bt.includes('флоат') || bt.includes('плав')) couponType = 'FLOATER';
-            else if (bt.includes('микр')) couponType = 'MICROFIX';
-            else if (bt.includes('беск') || bt.includes('беску')) couponType = 'ZERO_COUPON';
-            if (couponType) {
-              bond.couponType = couponType;
-              bond.couponTypeSource = ('SMART_LAB' as const);
-              bond.couponTypeRaw = smartlab.bondType ?? null;
-              couponConfirmedSmartLab++;
-            }
+      } catch {
+        // MOEX недоступен — пробуем Smart-Lab
+      }
+      // 2. Fallback: Smart-Lab (bondType из заголовка страницы)
+      try {
+        const { fetchSmartLabBondByIsin } =
+          await import('../../api/smart-lab-api/smart-lab-api.js');
+        const smartlab = await fetchSmartLabBondByIsin(isin);
+        if (smartlab && smartlab.bondType) {
+          const bt = smartlab.bondType.toLowerCase();
+          let couponType: CouponType | null = null;
+          if (bt.includes('фикс')) couponType = 'FIXED';
+          else if (bt.includes('флоат') || bt.includes('плав'))
+            couponType = 'FLOATER';
+          else if (bt.includes('микр')) couponType = 'MICROFIX';
+          else if (bt.includes('беск') || bt.includes('беску'))
+            couponType = 'ZERO_COUPON';
+          if (couponType) {
+            bond.couponType = couponType;
+            bond.couponTypeSource = 'SMART_LAB' as const;
+            bond.couponTypeRaw = smartlab.bondType ?? null;
+            couponConfirmedSmartLab++;
           }
-        } catch {
-          // Smart-Lab недоступен — оставляем UNKNOWN
         }
-      });
+      } catch {
+        // Smart-Lab недоступен — оставляем UNKNOWN
+      }
+      // 3. P0: Fallback для ОФЗ по серии (SU-префикс)
+      // MOEX и Smart-Lab могут не вернуть couponType для ОФЗ.
+      // Серии ОФЗ: 24xxx/29xxx = ОФЗ-ПК (флоатер, RUONIA), 25xxx/26xxx = ОФЗ-ПД (фикс)
+      if (!bond.couponType || bond.couponType === 'UNKNOWN') {
+        const seriesPrefix = isin.slice(2, 4); // "SU29" → "29"
+        const ofzSeriesConfig = PortfolioConfig.bondOfz
+          .seriesByPrefix as Record<string, string>;
+        const seriesType = ofzSeriesConfig[seriesPrefix];
+        if (seriesType) {
+          bond.couponType = seriesType as CouponType;
+          bond.couponTypeSource = 'OFZ_SERIES_FALLBACK';
+          bond.couponTypeRaw = `ОФЗ серии ${seriesPrefix}xx`;
+          if (seriesType === 'FLOATER' && !bond.floatIndex) {
+            bond.floatIndex = 'RUONIA';
+          }
+          // Для всех ОФЗ проставляем рейтинг AAA (государственные облигации)
+          if (!bond.icbrrRating) {
+            bond.icbrrRating = 'AAA';
+          }
+        }
+      }
+    });
     await Promise.all(couponPromises);
     if (portfolioBonds.size > 0) {
       console.log(
         `[BondEnrich] тип купона: ISS=${couponConfirmed}/${portfolioBonds.size} ` +
-          `Smart-Lab=${couponConfirmedSmartLab}/${portfolioBonds.size}`,
+          `Smart-Lab=${couponConfirmedSmartLab}/${portfolioBonds.size} ` +
+          `ОФЗ-серия=${couponConfirmedOzFallback}/${portfolioBonds.size}`,
       );
     }
 
@@ -780,18 +806,19 @@ export class XlsxParserModule {
         continue;
 
       if (config.FREE_CASH_ROW_KEYWORDS.some((kw) => name === kw)) {
-        this.cachedFreeCashFromQuikSheet = this.parseValue(
+        // P0: суммируем кэш всех счетов (ИИС + брокерский), а не перезаписываем
+        this.cachedFreeCashFromQuikSheet += this.parseValue(
           row['Стоимость'] ||
             row['Ликвидационная стоимость'] ||
             row['Балансовая стоимость'],
-       );
-       continue;
-     }
+        );
+        continue;
+      }
 
-     let liqPercent = this.parseValue(
-       row['%, активов, по ликвидационной стоимости'] ?? row['Доля'],
-     );
-     if (liqPercent > 0 && liqPercent <= 1) {
+      let liqPercent = this.parseValue(
+        row['%, активов, по ликвидационной стоимости'] ?? row['Доля'],
+      );
+      if (liqPercent > 0 && liqPercent <= 1) {
         liqPercent = Math.round(liqPercent * 100 * 100) / 100;
       }
 
@@ -802,22 +829,18 @@ export class XlsxParserModule {
         balPercent = Math.round(balPercent * 100 * 100) / 100;
       }
 
-      let targetPct = this.parseOptionalTargetPercent(
+      const targetPct = this.parseOptionalTargetPercent(
         this.findColumnValue(row, [
           config.QUIK_COLUMN_TARGET_PCT_ALT1,
           config.QUIK_COLUMN_TARGET_PCT,
         ]),
       );
-      // Excel хранит дроби (0.30), конвертируем в проценты (30)
-      // 0 остаётся 0 (EXIT), undefined остаётся undefined
-      if (targetPct !== undefined && targetPct > 0 && targetPct <= 1) {
-        targetPct = Math.round(targetPct * 100 * 100) / 100;
-      }
+      // parseOptionalTargetPercent уже конвертирует дроби (0.15 → 15)
 
-       const nkd = this.parseValue(row['НКД'] ?? row['Накопленный купон']);
-       const couponRate = this.parseValue(
-         row['Купон, %'] ?? row['Ставка купона'],
-       );
+      const nkd = this.parseValue(row['НКД'] ?? row['Накопленный купон']);
+      const couponRate = this.parseValue(
+        row['Купон, %'] ?? row['Ставка купона'],
+      );
 
       // ─── Цена текущая и цена входа ─────────────────────────────────
       // Приоритет источников: «Цена» → «Стоимость» / «Позиция» →
@@ -1349,19 +1372,19 @@ export class XlsxParserModule {
       if (balPercent > 0 && balPercent <= 1)
         balPercent = Math.round(balPercent * 100 * 100) / 100;
 
-       const targetPct = this.parseOptionalTargetPercent(
-         this.findColumnValue(row, [
-           config.QUIK_COLUMN_TARGET_PCT_ALT1,
-           config.QUIK_COLUMN_TARGET_PCT,
-         ]),
-       );
+      const targetPct = this.parseOptionalTargetPercent(
+        this.findColumnValue(row, [
+          config.QUIK_COLUMN_TARGET_PCT_ALT1,
+          config.QUIK_COLUMN_TARGET_PCT,
+        ]),
+      );
 
-       const nkdRaw = row['НКД'] ?? row['Накопленный купон'];
-       const nkd =
-         nkdRaw != null && String(nkdRaw).trim() !== ''
-           ? this.parseValue(nkdRaw)
-           : undefined;
-       const dynamicsPercent = this.parseValue(row['Динамика актива']);
+      const nkdRaw = row['НКД'] ?? row['Накопленный купон'];
+      const nkd =
+        nkdRaw != null && String(nkdRaw).trim() !== ''
+          ? this.parseValue(nkdRaw)
+          : undefined;
+      const dynamicsPercent = this.parseValue(row['Динамика актива']);
       const liqValue = currentPrice * quantity;
 
       let holdOnly = false;
@@ -1733,47 +1756,47 @@ export class XlsxParserModule {
    *   Q: % измен.закр.
    * Возвращает мапу: тикер -> { currentPrice, dailyDynamicsPercent }
    */
-    public async parseQuotesSheet(): Promise<
-      Record<
-        string,
-        {
-          currentPrice: number;
-          dailyDynamicsPercent: number;
-          shortName: string;
-          volumeTodayRub?: number | null;
-          minPrice?: number | null;
-          maxPrice?: number | null;
-          ratingDynamic?: number | null;
-          ratingVolume?: number | null;
-          ratingTotal?: number | null;
-          rangePosition?: number | null;
-          entrySignal?: string | null;
-          inPortfolio?: boolean;
-          /** B25: число строк (эмитентов) в таблице акций */
-          totalIssuersCount?: number;
-        }
-      >
-    > {
-     await this.loadWorkbook();
-      const quotesMap: Record<
-        string,
-        {
-          currentPrice: number;
-          dailyDynamicsPercent: number;
-          shortName: string;
-          volumeTodayRub?: number | null;
-          minPrice?: number | null;
-          maxPrice?: number | null;
-          ratingDynamic?: number | null;
-          ratingVolume?: number | null;
-          ratingTotal?: number | null;
-          rangePosition?: number | null;
-          entrySignal?: string | null;
-          inPortfolio?: boolean;
-          /** B25: число строк (эмитентов) в таблице акций */
-          totalIssuersCount?: number;
-        }
-      > = {};
+  public async parseQuotesSheet(): Promise<
+    Record<
+      string,
+      {
+        currentPrice: number;
+        dailyDynamicsPercent: number;
+        shortName: string;
+        volumeTodayRub?: number | null;
+        minPrice?: number | null;
+        maxPrice?: number | null;
+        ratingDynamic?: number | null;
+        ratingVolume?: number | null;
+        ratingTotal?: number | null;
+        rangePosition?: number | null;
+        entrySignal?: string | null;
+        inPortfolio?: boolean;
+        /** B25: число строк (эмитентов) в таблице акций */
+        totalIssuersCount?: number;
+      }
+    >
+  > {
+    await this.loadWorkbook();
+    const quotesMap: Record<
+      string,
+      {
+        currentPrice: number;
+        dailyDynamicsPercent: number;
+        shortName: string;
+        volumeTodayRub?: number | null;
+        minPrice?: number | null;
+        maxPrice?: number | null;
+        ratingDynamic?: number | null;
+        ratingVolume?: number | null;
+        ratingTotal?: number | null;
+        rangePosition?: number | null;
+        entrySignal?: string | null;
+        inPortfolio?: boolean;
+        /** B25: число строк (эмитентов) в таблице акций */
+        totalIssuersCount?: number;
+      }
+    > = {};
     const nameToTicker: Record<string, string> = {};
 
     const sheetName = this.workbook?.SheetNames.find(
@@ -1874,11 +1897,10 @@ export class XlsxParserModule {
       ).trim();
 
       // Портфель
-      const inPortfolio =
-        String(row[config.QUOTES_COLUMN_IN_PORTFOLIO] || '')
-          .trim()
-          .toLowerCase()
-          .includes('в портфеле');
+      const inPortfolio = String(row[config.QUOTES_COLUMN_IN_PORTFOLIO] || '')
+        .trim()
+        .toLowerCase()
+        .includes('в портфеле');
 
       quotesMap[ticker] = {
         currentPrice,
@@ -2060,7 +2082,7 @@ export class XlsxParserModule {
     return 0;
   }
 
-   /** Найти строку заголовка листа «Акции» (первая строка с «Код инструмента»). */
+  /** Найти строку заголовка листа «Акции» (первая строка с «Код инструмента»). */
   private findQuotesHeaderRow(sheet: Record<string, unknown>): number {
     const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
       header: 1,
@@ -2105,112 +2127,116 @@ export class XlsxParserModule {
   }
 
   /**
-    * Проверка схемы листа «Облигации»: наличие обязательных колонок.
-    *
-    * Если набор колонок отличается от ожидаемого — выводит громкий лог
-    * [SHEET_SCHEMA] с перечнем фактических заголовков.
-    */
-    private validateBondsSheetSchema(
-      row: Record<string, unknown>,
-    ): void {
-      // Проверяем наличие хотя бы ОДНОЙ из альтернатив для каждой колонки
-      const lastPriceFound =
-        this.resolveRowKey(row, [
-          config.BONDS_COLUMN_LAST_PRICE,
-          config.BONDS_COLUMN_LAST_PRICE_ALT1,
-        ]) !== undefined;
-      const maturityDateFound =
-        this.resolveRowKey(row, [
-          config.BONDS_COLUMN_MATURITY_DATE,
-          config.BONDS_COLUMN_MATURITY_DATE_ALT1,
-          config.BONDS_COLUMN_MATURITY_DATE_ALT2,
-        ]) !== undefined;
+   * Проверка схемы листа «Облигации»: наличие обязательных колонок.
+   *
+   * Если набор колонок отличается от ожидаемого — выводит громкий лог
+   * [SHEET_SCHEMA] с перечнем фактических заголовков.
+   */
+  private validateBondsSheetSchema(row: Record<string, unknown>): void {
+    // Проверяем наличие хотя бы ОДНОЙ из альтернатив для каждой колонки
+    const lastPriceFound =
+      this.resolveRowKey(row, [
+        config.BONDS_COLUMN_LAST_PRICE,
+        config.BONDS_COLUMN_LAST_PRICE_ALT1,
+      ]) !== undefined;
+    const maturityDateFound =
+      this.resolveRowKey(row, [
+        config.BONDS_COLUMN_MATURITY_DATE,
+        config.BONDS_COLUMN_MATURITY_DATE_ALT1,
+        config.BONDS_COLUMN_MATURITY_DATE_ALT2,
+      ]) !== undefined;
 
-      const expectedKeys = [
-        config.BONDS_COLUMN_INSTRUMENT,
-        config.BONDS_COLUMN_ISIN,
-        config.BONDS_COLUMN_YIELD,
-        config.BONDS_COLUMN_NKD,
-      ];
+    const expectedKeys = [
+      config.BONDS_COLUMN_INSTRUMENT,
+      config.BONDS_COLUMN_ISIN,
+      config.BONDS_COLUMN_YIELD,
+      config.BONDS_COLUMN_NKD,
+    ];
 
-      const actualKeys = Object.keys(row);
-      const missingKeys = expectedKeys.filter(
-        (expected) => !this.resolveRowKey(row, [expected]),
+    const actualKeys = Object.keys(row);
+    const missingKeys = expectedKeys.filter(
+      (expected) => !this.resolveRowKey(row, [expected]),
+    );
+    if (!lastPriceFound) missingKeys.push(config.BONDS_COLUMN_LAST_PRICE);
+    if (!maturityDateFound) missingKeys.push(config.BONDS_COLUMN_MATURITY_DATE);
+
+    if (missingKeys.length > 0) {
+      console.warn(
+        '[SHEET_SCHEMA] Ожидаемые колонки не найдены в листе «' +
+          config.BONDS_SHEET_NAME +
+          '»:\n' +
+          '  Ожидаются: ' +
+          expectedKeys.join(', ') +
+          '\n' +
+          '  Фактически: ' +
+          actualKeys.join(', ') +
+          '\n' +
+          '  Отсутствуют: ' +
+          missingKeys.join(', '),
       );
-      if (!lastPriceFound) missingKeys.push(config.BONDS_COLUMN_LAST_PRICE);
-      if (!maturityDateFound) missingKeys.push(config.BONDS_COLUMN_MATURITY_DATE);
+    }
+  }
 
-      if (missingKeys.length > 0) {
-        console.warn(
-          '[SHEET_SCHEMA] Ожидаемые колонки не найдены в листе «' +
-            config.BONDS_SHEET_NAME + '»:\n' +
-            '  Ожидаются: ' + expectedKeys.join(', ') + '\n' +
-            '  Фактически: ' + actualKeys.join(', ') + '\n' +
-            '  Отсутствуют: ' + missingKeys.join(', '),
-        );
-      }
+  /**
+   * Парсинг листа «Облигации» — полные рыночные данные по облигационным выпускам.
+   *
+   * Структура таблицы (динамический поиск заголовков):
+   *   A: Инструмент
+   *   B: ISIN / ISIN-код / Код ISIN / ISIN код
+   *   C: Код инструмента (QUIK-тикер, у корпоративных = ISIN, у ОФЗ = SU29027RMFS8)
+   *   D: Листинг
+   *   E: Цена последняя
+   *   F: Доходность
+   *   G: Оборот
+   *   H: Номинал / Номинальная стоимость / Nominal / Номинал облигации
+   *   I: Размер купона
+   *   J: Длительность купона
+   *   K: Дата выплаты купона
+   *   L: НКД
+   *   M: Дата погашения
+   *   N: Дюрация
+   *
+   * Возвращает Map<ISIN, BondReferenceData>
+   */
+  public async parseBondsSheet(): Promise<Map<string, BondReferenceData>> {
+    // Кэш: парсим один раз за прогон, enriched данные сохраняются
+    if (this.bondReferenceData.size > 0) {
+      return this.bondReferenceData;
+    }
+    await this.loadWorkbook();
+    const bondsMap = new Map<string, BondReferenceData>();
+
+    const sheetName = this.workbook?.SheetNames.find(
+      (name) => name === config.BONDS_SHEET_NAME,
+    );
+    if (!sheetName || !this.workbook) {
+      console.warn(
+        '⚠️ [BOND_REFERENCE] Лист «' + config.BONDS_SHEET_NAME + '» не найден',
+      );
+      return bondsMap;
     }
 
-   /**
-    * Парсинг листа «Облигации» — полные рыночные данные по облигационным выпускам.
-    *
-    * Структура таблицы (динамический поиск заголовков):
-    *   A: Инструмент
-    *   B: ISIN / ISIN-код / Код ISIN / ISIN код
-    *   C: Код инструмента (QUIK-тикер, у корпоративных = ISIN, у ОФЗ = SU29027RMFS8)
-    *   D: Листинг
-    *   E: Цена последняя
-    *   F: Доходность
-    *   G: Оборот
-    *   H: Номинал / Номинальная стоимость / Nominal / Номинал облигации
-    *   I: Размер купона
-    *   J: Длительность купона
-    *   K: Дата выплаты купона
-    *   L: НКД
-    *   M: Дата погашения
-    *   N: Дюрация
-    *
-    * Возвращает Map<ISIN, BondReferenceData>
-    */
-   public async parseBondsSheet(): Promise<Map<string, BondReferenceData>> {
-      // Кэш: парсим один раз за прогон, enriched данные сохраняются
-      if (this.bondReferenceData.size > 0) {
-        return this.bondReferenceData;
-      }
-      await this.loadWorkbook();
-      const bondsMap = new Map<string, BondReferenceData>();
+    const sheet = this.workbook.Sheets[sheetName];
+    if (!sheet || !sheet['!ref']) {
+      console.warn(
+        '⚠️ [BOND_REFERENCE] Лист «' + config.BONDS_SHEET_NAME + '» пуст',
+      );
+      return bondsMap;
+    }
 
-     const sheetName = this.workbook?.SheetNames.find(
-       (name) => name === config.BONDS_SHEET_NAME,
-     );
-     if (!sheetName || !this.workbook) {
-       console.warn(
-         '⚠️ [BOND_REFERENCE] Лист «' + config.BONDS_SHEET_NAME + '» не найден',
-       );
-       return bondsMap;
-     }
+    // Заголовок в файле пользователя — на второй строке таблицы.
+    const headerRow = this.findBondsHeaderRow(sheet);
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+      range: headerRow,
+    });
 
-     const sheet = this.workbook.Sheets[sheetName];
-     if (!sheet || !sheet['!ref']) {
-       console.warn(
-         '⚠️ [BOND_REFERENCE] Лист «' + config.BONDS_SHEET_NAME + '» пуст',
-       );
-       return bondsMap;
-     }
-
-     // Заголовок в файле пользователя — на второй строке таблицы.
-     const headerRow = this.findBondsHeaderRow(sheet);
-     const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-       range: headerRow,
-     });
-
-     // Schema-guard: проверяем первую непустую строку на наличие обязательных колонок.
-     const firstDataRow = rows.find(
-       (r) => r && typeof r === 'object' && Object.keys(r).length > 0,
-     );
-     if (firstDataRow) {
-       this.validateBondsSheetSchema(firstDataRow);
-     }
+    // Schema-guard: проверяем первую непустую строку на наличие обязательных колонок.
+    const firstDataRow = rows.find(
+      (r) => r && typeof r === 'object' && Object.keys(r).length > 0,
+    );
+    if (firstDataRow) {
+      this.validateBondsSheetSchema(firstDataRow);
+    }
     let inactiveWithoutDate = 0;
 
     for (const row of rows) {
@@ -2248,12 +2274,8 @@ export class XlsxParserModule {
       ).trim();
 
       // C: Листинг
-      const listingKey = this.resolveRowKey(row, [
-        config.BONDS_COLUMN_LISTING,
-      ]);
-      const listingLevel = String(
-        listingKey ? row[listingKey] : '',
-      ).trim();
+      const listingKey = this.resolveRowKey(row, [config.BONDS_COLUMN_LISTING]);
+      const listingLevel = String(listingKey ? row[listingKey] : '').trim();
 
       // D: Цена последняя (QUIK: «Цена послед.»)
       const lastPriceKey = this.resolveRowKey(row, [
@@ -2261,14 +2283,12 @@ export class XlsxParserModule {
         config.BONDS_COLUMN_LAST_PRICE_ALT1,
       ]);
       const lastPrice = lastPriceKey
-        ? this.parseValue(row[lastPriceKey]) ?? 0
+        ? (this.parseValue(row[lastPriceKey]) ?? 0)
         : 0;
 
       // E: Доходность
       const yieldKey = this.resolveRowKey(row, [config.BONDS_COLUMN_YIELD]);
-      const yield_ = yieldKey
-        ? this.parseValue(row[yieldKey]) ?? 0
-        : 0;
+      const yield_ = yieldKey ? (this.parseValue(row[yieldKey]) ?? 0) : 0;
 
       // F: Оборот — пустая ячейка → undefined (trigger fallback), 0 → «нет торгов»
       const turnoverKey = this.resolveRowKey(row, [
@@ -2285,7 +2305,7 @@ export class XlsxParserModule {
         config.BONDS_COLUMN_COUPON_AMOUNT,
       ]);
       const couponAmount = couponAmountKey
-        ? this.parseValue(row[couponAmountKey]) ?? 0
+        ? (this.parseValue(row[couponAmountKey]) ?? 0)
         : 0;
 
       // I: Длительность купона (дни)
@@ -2293,7 +2313,7 @@ export class XlsxParserModule {
         config.BONDS_COLUMN_COUPON_PERIOD,
       ]);
       const couponPeriodDays = couponPeriodKey
-        ? this.parseValue(row[couponPeriodKey]) ?? 0
+        ? (this.parseValue(row[couponPeriodKey]) ?? 0)
         : 0;
 
       // J: Дата выплаты купона. Заголовок «Дата выпл. куп.» + вариации,
@@ -2335,7 +2355,7 @@ export class XlsxParserModule {
 
       // K: НКД
       const nkdKey = this.resolveRowKey(row, [config.BONDS_COLUMN_NKD]);
-      const nkd = nkdKey ? this.parseValue(row[nkdKey]) ?? 0 : 0;
+      const nkd = nkdKey ? (this.parseValue(row[nkdKey]) ?? 0) : 0;
 
       // L: Дата погашения (QUIK: «Дата погашеия», «Погашение»)
       let maturityDate: Date | null = null;
@@ -2360,7 +2380,7 @@ export class XlsxParserModule {
         config.BONDS_COLUMN_DURATION,
       ]);
       const duration = durationKey
-        ? this.parseValue(row[durationKey]) ?? 0
+        ? (this.parseValue(row[durationKey]) ?? 0)
         : 0;
 
       // N: Эмитент — ищем столбец по ключу, содержащему «Эмитент» или «Issuer»
@@ -2380,7 +2400,9 @@ export class XlsxParserModule {
       // P1: предупреждение при дублировании ISIN — вторая запись перезапишет первую
       if (bondsMap.has(isin)) {
         const existing = bondsMap.get(isin);
-        const hadDate = existing?.nextCouponDate !== null && existing?.nextCouponDate !== undefined;
+        const hadDate =
+          existing?.nextCouponDate !== null &&
+          existing?.nextCouponDate !== undefined;
         console.warn(
           `[BOND_CARD] isin=${isin} дубликат в листе «Облигации»: ` +
             `перезапись (старый: ${existing?.instrumentName ?? '?'}, ` +
@@ -2399,21 +2421,36 @@ export class XlsxParserModule {
         isin,
         nominal: isNew ? nominal : (existingBond!.nominal ?? nominal),
         source: 'EXCEL_BONDS',
-        instrumentName: isNew ? instrumentName : (existingBond!.instrumentName || instrumentName),
-        listingLevel: isNew ? listingLevel : (existingBond!.listingLevel || listingLevel),
+        instrumentName: isNew
+          ? instrumentName
+          : existingBond!.instrumentName || instrumentName,
+        listingLevel: isNew
+          ? listingLevel
+          : existingBond!.listingLevel || listingLevel,
         lastPrice: isNew ? lastPrice : (existingBond!.lastPrice ?? lastPrice),
         yield: isNew ? yield_ : (existingBond!.yield ?? yield_),
         turnover: isNew ? turnover : (existingBond!.turnover ?? turnover),
-        couponAmount: isNew ? couponAmount : (existingBond!.couponAmount ?? couponAmount),
-        couponPeriodDays: isNew ? couponPeriodDays : (existingBond!.couponPeriodDays ?? couponPeriodDays),
-        nextCouponDate: isNew ? nextCouponDate : (existingBond!.nextCouponDate ?? nextCouponDate),
+        couponAmount: isNew
+          ? couponAmount
+          : (existingBond!.couponAmount ?? couponAmount),
+        couponPeriodDays: isNew
+          ? couponPeriodDays
+          : (existingBond!.couponPeriodDays ?? couponPeriodDays),
+        nextCouponDate: isNew
+          ? nextCouponDate
+          : (existingBond!.nextCouponDate ?? nextCouponDate),
         nextCouponDateSource: isNew
-          ? (nextCouponDate ? 'EXCEL' : undefined)
-          : (existingBond!.nextCouponDateSource ?? (nextCouponDate ? 'EXCEL' : undefined)),
+          ? nextCouponDate
+            ? 'EXCEL'
+            : undefined
+          : (existingBond!.nextCouponDateSource ??
+            (nextCouponDate ? 'EXCEL' : undefined)),
         nkd: isNew ? nkd : (existingBond!.nkd ?? nkd),
-        maturityDate: isNew ? maturityDate : (existingBond!.maturityDate ?? maturityDate),
+        maturityDate: isNew
+          ? maturityDate
+          : (existingBond!.maturityDate ?? maturityDate),
         duration: isNew ? duration : (existingBond!.duration ?? duration),
-        issuer: isNew ? issuer : (existingBond!.issuer || issuer),
+        issuer: isNew ? issuer : existingBond!.issuer || issuer,
         asOfDate: null, // Дата актуальности определяется при загрузке книги
       };
 
@@ -2445,42 +2482,42 @@ export class XlsxParserModule {
    * Обогащение данных из Excel данными с MOEX ISS API.
    * Загружает эмитентов, типы купонов, частоту выплат и другие поля.
    */
-   private async enrichBondsFromMoex(
-     bondsMap: Map<string, BondReferenceData>,
-   ): Promise<void> {
-     try {
-       const isins = Array.from(bondsMap.keys());
-       if (isins.length === 0) return;
+  private async enrichBondsFromMoex(
+    bondsMap: Map<string, BondReferenceData>,
+  ): Promise<void> {
+    try {
+      const isins = Array.from(bondsMap.keys());
+      if (isins.length === 0) return;
 
-       console.log(
-         `[BondEnrich] Загрузка данных с MOEX для ${isins.length} облигаций...`,
-       );
+      console.log(
+        `[BondEnrich] Загрузка данных с MOEX для ${isins.length} облигаций...`,
+      );
 
-       // Загружаем справочник с MOEX
-       const { fetchBondCatalog } =
-         await import('../../api/moex-api/bond-api.js');
+      // Загружаем справочник с MOEX
+      const { fetchBondCatalog } =
+        await import('../../api/moex-api/bond-api.js');
       const catalog = await fetchBondCatalog();
 
       const moexMap = new Map<
-         string,
-         import('../../api/moex-api/bond-api.js').BondInfo
-       >();
+        string,
+        import('../../api/moex-api/bond-api.js').BondInfo
+      >();
 
-       if (catalog.length > 0) {
-         // Основной путь: каталог загрузился — обогащаем все облигации
-         for (const bond of catalog) {
-           moexMap.set(bond.isin, bond);
-         }
-         await this.applyMoexEnrichment(bondsMap, moexMap);
-       } else {
-         // Fallback: каталог пустой (MOEX недоступен) — загружаем каждую
-         // облигацию портфеля по отдельности через fetchBondByIsin
-         console.warn(
-           '[BondEnrich] ⚠️ MOEX каталог пуст — fallback на поштучную загрузку',
-         );
-         let enriched = 0;
-         const portfolioIsins = Array.from(bondsMap.keys()).filter((isin) =>
-          isin.startsWith('RU') || isin.startsWith('BYM'),
+      if (catalog.length > 0) {
+        // Основной путь: каталог загрузился — обогащаем все облигации
+        for (const bond of catalog) {
+          moexMap.set(bond.isin, bond);
+        }
+        await this.applyMoexEnrichment(bondsMap, moexMap);
+      } else {
+        // Fallback: каталог пустой (MOEX недоступен) — загружаем каждую
+        // облигацию портфеля по отдельности через fetchBondByIsin
+        console.warn(
+          '[BondEnrich] ⚠️ MOEX каталог пуст — fallback на поштучную загрузку',
+        );
+        let enriched = 0;
+        const portfolioIsins = Array.from(bondsMap.keys()).filter(
+          (isin) => isin.startsWith('RU') || isin.startsWith('BYM'),
         );
         for (const isin of portfolioIsins) {
           try {
@@ -2499,8 +2536,18 @@ export class XlsxParserModule {
                 if (bondInfo.sector && !bond.sector) {
                   bond.sector = bondInfo.sector;
                 }
-                if (bondInfo.floatSpreadPct != null && bondInfo.floatSpreadPct > 0) {
+                if (
+                  bondInfo.floatSpreadPct != null &&
+                  bondInfo.floatSpreadPct > 0 &&
+                  bondInfo.floatSpreadPct <= 8
+                ) {
                   bond.floatSpreadPct = bondInfo.floatSpreadPct;
+                  enriched++;
+                } else if (
+                  bondInfo.floatSpreadPct != null &&
+                  bondInfo.floatSpreadPct > 8
+                ) {
+                  // P1: отбрасываем мусорное значение (ставка купона вместо спреда)
                 }
                 if (bondInfo.floatIndex && !bond.floatIndex) {
                   bond.floatIndex = bondInfo.floatIndex;
@@ -2514,7 +2561,11 @@ export class XlsxParserModule {
                 if (bondInfo.hasAmortization && !bond.hasAmortization) {
                   bond.hasAmortization = bondInfo.hasAmortization;
                 }
-                if (bondInfo.couponFrequency && bondInfo.couponFrequency > 0 && !bond.couponFrequency) {
+                if (
+                  bondInfo.couponFrequency &&
+                  bondInfo.couponFrequency > 0 &&
+                  !bond.couponFrequency
+                ) {
                   bond.couponFrequency = bondInfo.couponFrequency;
                 }
                 enriched++;
@@ -2566,7 +2617,7 @@ export class XlsxParserModule {
             bond.nextCouponDateSource = 'MOEX_ISS';
             enriched++;
             console.log(
-              `[BOND_MOEX] isin=${bond.isin} nextCouponDate=${parsed.toISOString().slice(0,10)} ` +
+              `[BOND_MOEX] isin=${bond.isin} nextCouponDate=${parsed.toISOString().slice(0, 10)} ` +
                 `source: ${oldSource ?? 'none'} → MOEX_ISS`,
             );
           }
@@ -2594,10 +2645,22 @@ export class XlsxParserModule {
           enriched++;
         }
 
-        // Обновляем спред к КС (для флоатеров)
-        if (moex.floatSpreadPct != null && moex.floatSpreadPct > 0) {
+        // Обновляем спред к КС (для флоатеров) с валидацией диапазона
+        // P1: MOEX может возвращать ставку купона вместо спреда (напр. 12.49% для АЛРОСА1Р1)
+        // Принимаем floatSpreadPct только если 0 < spread <= 8%
+        if (
+          moex.floatSpreadPct != null &&
+          moex.floatSpreadPct > 0 &&
+          moex.floatSpreadPct <= 8
+        ) {
           bond.floatSpreadPct = moex.floatSpreadPct;
           enriched++;
+        } else if (moex.floatSpreadPct != null && moex.floatSpreadPct > 8) {
+          console.warn(
+            `[BOND_SPREAD_VALIDATION] isin=${bond.isin} ` +
+              `floatSpreadPct=${moex.floatSpreadPct}% > 8% — отбрасываем как мусорное значение ` +
+              '(вероятно, это ставка купона, а не спред к КС)',
+          );
         }
 
         // Обновляем базовый индекс
@@ -2639,6 +2702,37 @@ export class XlsxParserModule {
     console.log(
       `[BondEnrich] ✅ Совпадений: ${matched}/${moexMap.size}, обновлено: ${enriched}`,
     );
+
+    // P0: ОФЗ-фоллбэк для всех облигаций справочника (не только портфеля)
+    // Если MOEX не дал couponType — определяем по серии SU-префикса
+    let ofzFallbackCount = 0;
+    const ofzSeriesConfig = PortfolioConfig.bondOfz.seriesByPrefix as Record<
+      string,
+      string
+    >;
+    for (const [key, bond] of bondsMap) {
+      if (!bond.couponType || bond.couponType === 'UNKNOWN') {
+        const seriesPrefix = key.slice(2, 4);
+        const seriesType = ofzSeriesConfig[seriesPrefix];
+        if (seriesType) {
+          bond.couponType = seriesType as CouponType;
+          bond.couponTypeSource = 'OFZ_SERIES_FALLBACK';
+          bond.couponTypeRaw = `ОФЗ серии ${seriesPrefix}xx`;
+          if (seriesType === 'FLOATER' && !bond.floatIndex) {
+            bond.floatIndex = 'RUONIA';
+          }
+          if (!bond.icbrrRating) {
+            bond.icbrrRating = 'AAA';
+          }
+          ofzFallbackCount++;
+        }
+      }
+    }
+    if (ofzFallbackCount > 0) {
+      console.log(
+        `[BondEnrich] ОФЗ-фоллбэк применён к ${ofzFallbackCount} облигациям справочника`,
+      );
+    }
   }
 
   /**
@@ -2967,256 +3061,322 @@ export class XlsxParserModule {
   }
 
   /**
-    * Чтение нереализованной прибыли из листа QUIK — строка «Итог»,
-    * столбец «Нереализованная прибыль».
-    * НЕ вычислять! Читать из книги.
-    * Столбец ищется ПО ЗАГОЛОВКУ (строка 1), строка — по значению первой колонки.
-    */
-   public async parseUnrealizedPnLFromBook(): Promise<number> {
-     await this.loadWorkbook();
-     if (!this.workbook) return 0;
+   * Чтение нереализованной прибыли из листа QUIK — строка «Итог»,
+   * столбец «Нереализованная прибыль».
+   * НЕ вычислять! Читать из книги.
+   * Столбец ищется ПО ЗАГОЛОВКУ (строка 1), строка — по значению первой колонки.
+   */
+  public async parseUnrealizedPnLFromBook(): Promise<number> {
+    await this.loadWorkbook();
+    if (!this.workbook) return 0;
 
-     // 1. Найти QUIK-лист
-     const quikSheetName = this.workbook.SheetNames.find(
-       (n) => n === config.QUIK_SHEET_NAME,
-     );
-     if (!quikSheetName) {
-       throw new Error(
-         '[UNREALIZED] Не найден QUIK-лист для чтения нереализованной прибыли.',
-       );
-     }
-     const sheet = this.workbook.Sheets[quikSheetName];
-     if (!sheet || !sheet['!ref']) {
-       throw new Error(
-         '[UNREALIZED] QUIK-лист пуст или не имеет диапазона.',
-       );
-     }
-
-     const range = XLSX.utils.decode_range(sheet['!ref']);
-
-     // 2. Найти столбец «НЕРЕАЛИЗОВАННАЯ ПРИБЫЛЬ» по заголовку (строка 1)
-     let targetCol = -1;
-     let targetColLetter = '';
-     for (let c = range.s.c; c <= range.e.c; c++) {
-       const cell = sheet[XLSX.utils.encode_cell({ r: 0, c })];
-       const header = cell?.v;
-       if (typeof header === 'string') {
-         const norm = header.trim().replace(/ё/g, 'е').toUpperCase();
-         if (norm.includes('НЕРЕАЛИЗОВАН')) {
-           targetCol = c;
-           targetColLetter = XLSX.utils.encode_cell({ r: 0, c }).replace(/[0-9]/g, '');
-           break;
-         }
-       }
-     }
-
-     if (targetCol < 0) {
-       throw new Error(
-         '[UNREALIZED] Столбец «Нереализованная прибыль» не найден в QUIK-листе — ' +
-           'заголовок не найден ни в одной колонке строки 1.',
-       );
-     }
-
-     // 3. Найти строку «Итог» в первой колонке (Инструмент)
-     let totalRow = -1;
-     for (let r = range.s.r + 1; r <= range.e.r; r++) {
-       const cell = sheet[XLSX.utils.encode_cell({ r, c: 0 })];
-       const name = cell?.v;
-       if (typeof name === 'string') {
-         const norm = name.trim().replace(/ё/g, 'е').toUpperCase();
-         if (norm === 'ИТОГ') {
-           totalRow = r;
-           break;
-         }
-       }
-     }
-
-     if (totalRow < 0) {
-       throw new Error(
-         '[UNREALIZED] Строка «Итог» не найдена в первой колонке QUIK-листа.',
-       );
-     }
-
-     // 4. Прочитать ячейку пересечения (Итог × Нереализованная прибыль)
-     const totalCell = sheet[XLSX.utils.encode_cell({ r: totalRow, c: targetCol })];
-     const totalValue = this.parseValue(totalCell?.v);
-
-     console.log(
-       '[UNREALIZED-TOTAL] column=' + targetColLetter +
-       ' totalRow=' + totalRow +
-       ' total=' + totalValue.toFixed(2),
-     );
-
-     // 5. Перекрёстная проверка: суммируем столбец по строкам инструментов
-     let sumUnrealized = 0;
-     let rowsProcessed = 0;
-
-     for (let r = range.s.r + 1; r < totalRow; r++) {
-       const cell = sheet[XLSX.utils.encode_cell({ r, c: targetCol })];
-       if (cell?.v !== undefined && cell?.v !== null) {
-         const val = this.parseValue(cell.v);
-         sumUnrealized += val;
-         rowsProcessed++;
-       }
-     }
-
-     console.log(
-       '[UNREALIZED-SUM] sum=' + sumUnrealized.toFixed(2) +
-       ' rows=' + rowsProcessed,
-     );
-
-       // 6. Проверка расхождения: суммируем все строки включая Рубль1 —
-       // сумма обязана совпасть с «Итог» до копейки
-       const diff = Math.abs(sumUnrealized - totalValue);
-       if (diff > 0.01) {
-         throw new Error(
-           '[UNREALIZED] Расхождение сумм: столбец=' + sumUnrealized.toFixed(2) +
-           '₽, Итог=' + totalValue.toFixed(2) + '₽, разница=' + diff.toFixed(2) + '₽',
-         );
-      }
-
-     return totalValue;
-   }
-
-   /**
-    * Чтение сводки «Отчет по сделкам» по точной карте ячеек B2:C16.
-    * Итерация по координатам, сопоставление «ярлык из B → значение из C».
-    * Непрочитанный ярлык → ошибка с названием строки.
-    */
-   public async parseTradesSummary(): Promise<config.TradesSummary> {
-     await this.loadWorkbook();
-
-     const sheet = this.workbook?.Sheets[config.TRADES_SHEET_NAME];
-     if (!sheet || !sheet['!ref']) {
-       throw new Error(
-         `Не найден лист «${config.TRADES_SHEET_NAME}» для чтения сводки.`,
-       );
-     }
-
-      const labelCol = config.TRADES_SHEET_LABEL_COLUMN; // 'B'
-     const valueCol = config.TRADES_SHEET_VALUE_COLUMN; // 'C'
-     const startRow = config.TRADES_SHEET_RANGE_START_ROW; // 2
-     const endRow = config.TRADES_SHEET_RANGE_END_ROW; // 16
-
-     // Определяем 0-based индексы столбцов
-     const labelColIdx = XLSX.utils.decode_col(labelCol);
-     const valueColIdx = XLSX.utils.decode_col(valueCol);
-
-      // Карта: нормализованный ярлык → значение
-      const labelMap = new Map<string, number>();
-      const rawLabels: string[] = [];
-
-      for (let r = startRow; r <= endRow; r++) {
-        const labelCell = sheet[XLSX.utils.encode_cell({ r: r - 1, c: labelColIdx })];
-        const valueCell = sheet[XLSX.utils.encode_cell({ r: r - 1, c: valueColIdx })];
-
-         const labelRaw = labelCell?.v;
-         if (labelRaw === undefined || labelRaw === null) {
-           // Пустая строка в столбце B — пропускаем
-           continue;
-         }
-
-         const labelRawStr = String(labelRaw).trim();
-         if (!labelRawStr) {
-           // Пустой ярлык (пустая строка) — пропускаем
-           continue;
-         }
-
-         // Нормализация: Ё→Е + верхний регистр (toUpperCase НЕ заменяет Ё→Е)
-         const labelNorm = labelRawStr.replace(/ё/g, 'е').toUpperCase();
-         rawLabels.push(labelRawStr);
-
-        const value = this.parseValue(valueCell?.v);
-        labelMap.set(labelNorm, value);
-      }
-
-      // DEBUG: вывести все прочитанные ярлыки для диагностики
-      console.log(
-        '[TRADES-SUMMARY] Прочитано строк: ' + rawLabels.length +
-        ' | Ярлыки: [' + rawLabels.join(', ') + ']',
+    // 1. Найти QUIK-лист
+    const quikSheetName = this.workbook.SheetNames.find(
+      (n) => n === config.QUIK_SHEET_NAME,
+    );
+    if (!quikSheetName) {
+      throw new Error(
+        '[UNREALIZED] Не найден QUIK-лист для чтения нереализованной прибыли.',
       );
-      console.log(
-        '[TRADES-SUMMARY] labelMap: [' +
-          [...labelMap.entries()].map(([k, v]) => `${k}=${v}`).join(', ') +
-          ']',
-      );
+    }
+    const sheet = this.workbook.Sheets[quikSheetName];
+    if (!sheet || !sheet['!ref']) {
+      throw new Error('[UNREALIZED] QUIK-лист пуст или не имеет диапазона.');
+    }
 
-      // Извлекаем значения по ярлыкам
-      const readLabels: string[] = [];
+    const range = XLSX.utils.decode_range(sheet['!ref']);
 
-      const getOrFail = (
-        labelConst: string,
-        rowName: string,
-      ): number => {
-        // Нормализуем константу так же, как прочитанный ярлык
-        const normConst = labelConst.replace(/ё/g, 'е').toUpperCase();
-        const val = labelMap.get(normConst);
-        if (val === undefined) {
-          throw new Error(
-            `Сводка: не прочитан ярлык «${rowName}» (ожидалось в столбце B, строка ${startRow}–${endRow}). ` +
-              `Нормализованная константа: «${normConst}». Найдено ярлыков: ${[...labelMap.keys()].join(', ')}.`,
-          );
+    // 2. Найти столбец «НЕРЕАЛИЗОВАННАЯ ПРИБЫЛЬ» по заголовку (строка 1)
+    let targetCol = -1;
+    let targetColLetter = '';
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r: 0, c })];
+      const header = cell?.v;
+      if (typeof header === 'string') {
+        const norm = header.trim().replace(/ё/g, 'е').toUpperCase();
+        if (norm.includes('НЕРЕАЛИЗОВАН')) {
+          targetCol = c;
+          targetColLetter = XLSX.utils
+            .encode_cell({ r: 0, c })
+            .replace(/[0-9]/g, '');
+          break;
         }
-        readLabels.push(rowName);
-        return val;
-      };
+      }
+    }
 
-      return {
-        tradesCount: getOrFail(config.TRADES_LABEL_TRADE_COUNT, 'Количество сделок'),
-        sumTransactions: getOrFail(config.TRADES_LABEL_SUM_TRANSACTIONS, 'Сумма сделок'),
-        purchase: getOrFail(config.TRADES_LABEL_PURCHASE, 'Купля'),
-        sale: getOrFail(config.TRADES_LABEL_SALE, 'Продажа'),
-        difference: getOrFail(config.TRADES_LABEL_DIFFERENCE, 'Разница'),
-        commission: getOrFail(config.TRADES_LABEL_COMMISSION, 'Комиссия'),
-        balanceValue: getOrFail(config.TRADES_LABEL_BALANCE_VALUE, 'Балансовая стоимость активов'),
-        freeCash: getOrFail(config.TRADES_LABEL_FREE_CASH, 'Ликвидные средства'),
-        marketValue: getOrFail(config.TRADES_LABEL_MARKET_VALUE, 'Рыночная стоимость активов'),
-        payouts: getOrFail(config.TRADES_LABEL_PAYOUTS, 'Выплаты: реинвест + комиссии'),
-        resultWithoutPayout: getOrFail(config.TRADES_LABEL_RESULT_BEFORE_PAYOUT, 'Результат без учёта выплат'),
-        cleanResult: getOrFail(config.TRADES_LABEL_CLEAN_RESULT, 'Прибыль/Убыток'),
-        investedNet: getOrFail(config.TRADES_LABEL_INVESTED_NET, 'Внесено своих средств'),
-        resultPercent: getOrFail(config.TRADES_LABEL_RESULT_PERCENT, 'Доля результата, % от внесённых'),
-        growthToZero: getOrFail(config.TRADES_LABEL_GROWTH_TO_ZERO, 'Рост до нуля, %'),
-        readLabels,
-      };
-   }
+    if (targetCol < 0) {
+      throw new Error(
+        '[UNREALIZED] Столбец «Нереализованная прибыль» не найден в QUIK-листе — ' +
+          'заголовок не найден ни в одной колонке строки 1.',
+      );
+    }
 
-   /**
-    * Динамический парсинг объема лично внесенных средств по имени категории
-    * Если данные не найдены — выбрасывает ошибку
-    */
+    // 3. Найти строку «Итог» в первой колонке (Инструмент)
+    let totalRow = -1;
+    for (let r = range.s.r + 1; r <= range.e.r; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c: 0 })];
+      const name = cell?.v;
+      if (typeof name === 'string') {
+        const norm = name.trim().replace(/ё/g, 'е').toUpperCase();
+        if (norm === 'ИТОГ') {
+          totalRow = r;
+          break;
+        }
+      }
+    }
+
+    if (totalRow < 0) {
+      throw new Error(
+        '[UNREALIZED] Строка «Итог» не найдена в первой колонке QUIK-листа.',
+      );
+    }
+
+    // 4. Прочитать ячейку пересечения (Итог × Нереализованная прибыль)
+    const totalCell =
+      sheet[XLSX.utils.encode_cell({ r: totalRow, c: targetCol })];
+    const totalValue = this.parseValue(totalCell?.v);
+
+    console.log(
+      '[UNREALIZED-TOTAL] column=' +
+        targetColLetter +
+        ' totalRow=' +
+        totalRow +
+        ' total=' +
+        totalValue.toFixed(2),
+    );
+
+    // 5. Перекрёстная проверка: суммируем столбец по строкам инструментов
+    // P2: исключаем строки с денежными средствами (Рубль1) из суммирования
+    let sumUnrealized = 0;
+    let rowsProcessed = 0;
+
+    for (let r = range.s.r + 1; r < totalRow; r++) {
+      // P2: пропускаем строки денежных средств — у них нет нереализованного PnL
+      const nameCell = sheet[XLSX.utils.encode_cell({ r, c: 0 })];
+      const name = String(nameCell?.v || '')
+        .trim()
+        .toUpperCase();
+      const isCashRow = config.FREE_CASH_ROW_KEYWORDS.some((kw) =>
+        name.includes(kw.toUpperCase()),
+      );
+      if (isCashRow) {
+        continue;
+      }
+
+      const cell = sheet[XLSX.utils.encode_cell({ r, c: targetCol })];
+      if (cell?.v !== undefined && cell?.v !== null) {
+        const val = this.parseValue(cell.v);
+        sumUnrealized += val;
+        rowsProcessed++;
+      }
+    }
+
+    console.log(
+      '[UNREALIZED-SUM] sum=' +
+        sumUnrealized.toFixed(2) +
+        ' rows=' +
+        rowsProcessed,
+    );
+
+    // 6. Проверка расхождения: суммируем все строки включая Рубль1 —
+    // сумма обязана совпасть с «Итог» до копейки
+    const diff = Math.abs(sumUnrealized - totalValue);
+    if (diff > 0.01) {
+      throw new Error(
+        '[UNREALIZED] Расхождение сумм: столбец=' +
+          sumUnrealized.toFixed(2) +
+          '₽, Итог=' +
+          totalValue.toFixed(2) +
+          '₽, разница=' +
+          diff.toFixed(2) +
+          '₽',
+      );
+    }
+
+    return totalValue;
+  }
+
+  /**
+   * Чтение сводки «Отчет по сделкам» по точной карте ячеек B2:C16.
+   * Итерация по координатам, сопоставление «ярлык из B → значение из C».
+   * Непрочитанный ярлык → ошибка с названием строки.
+   */
+  public async parseTradesSummary(): Promise<config.TradesSummary> {
+    await this.loadWorkbook();
+
+    const sheet = this.workbook?.Sheets[config.TRADES_SHEET_NAME];
+    if (!sheet || !sheet['!ref']) {
+      throw new Error(
+        `Не найден лист «${config.TRADES_SHEET_NAME}» для чтения сводки.`,
+      );
+    }
+
+    const labelCol = config.TRADES_SHEET_LABEL_COLUMN; // 'B'
+    const valueCol = config.TRADES_SHEET_VALUE_COLUMN; // 'C'
+    const startRow = config.TRADES_SHEET_RANGE_START_ROW; // 2
+    // P2: динамический endRow — ищем последнюю непустую строку в столбце B
+    const sheetRange = XLSX.utils.decode_range(sheet['!ref']);
+    const labelColIdx = XLSX.utils.decode_col(labelCol);
+    let endRow = config.TRADES_SHEET_RANGE_END_ROW; // fallback: 16
+    // sheetRange.e.r — последний 0-based индекс строки
+    for (let r0 = sheetRange.e.r; r0 >= startRow - 1; r0--) {
+      const cell = sheet[XLSX.utils.encode_cell({ r: r0, c: labelColIdx })];
+      if (cell?.v !== undefined && String(cell.v).trim()) {
+        endRow = r0 + 1; // конвертируем 0-based → 1-based
+        break;
+      }
+    }
+
+    // Определяем 0-based индексы столбцов
+    const valueColIdx = XLSX.utils.decode_col(valueCol);
+
+    // Карта: нормализованный ярлык → значение
+    const labelMap = new Map<string, number>();
+    const rawLabels: string[] = [];
+
+    for (let r = startRow; r <= endRow; r++) {
+      const labelCell =
+        sheet[XLSX.utils.encode_cell({ r: r - 1, c: labelColIdx })];
+      const valueCell =
+        sheet[XLSX.utils.encode_cell({ r: r - 1, c: valueColIdx })];
+
+      const labelRaw = labelCell?.v;
+      if (labelRaw === undefined || labelRaw === null) {
+        // Пустая строка в столбце B — пропускаем
+        continue;
+      }
+
+      const labelRawStr = String(labelRaw).trim();
+      if (!labelRawStr) {
+        // Пустой ярлык (пустая строка) — пропускаем
+        continue;
+      }
+
+      // Нормализация: Ё→Е + верхний регистр (toUpperCase НЕ заменяет Ё→Е)
+      const labelNorm = labelRawStr.replace(/ё/g, 'е').toUpperCase();
+      rawLabels.push(labelRawStr);
+
+      const value = this.parseValue(valueCell?.v);
+      labelMap.set(labelNorm, value);
+    }
+
+    // DEBUG: вывести все прочитанные ярлыки для диагностики
+    console.log(
+      '[TRADES-SUMMARY] Прочитано строк: ' +
+        rawLabels.length +
+        ' | Ярлыки: [' +
+        rawLabels.join(', ') +
+        ']',
+    );
+    console.log(
+      '[TRADES-SUMMARY] labelMap: [' +
+        [...labelMap.entries()].map(([k, v]) => `${k}=${v}`).join(', ') +
+        ']',
+    );
+
+    // Извлекаем значения по ярлыкам
+    const readLabels: string[] = [];
+
+    const getOrFail = (labelConst: string, rowName: string): number => {
+      // Нормализуем константу так же, как прочитанный ярлык
+      const normConst = labelConst.replace(/ё/g, 'е').toUpperCase();
+      const val = labelMap.get(normConst);
+      if (val === undefined) {
+        throw new Error(
+          `Сводка: не прочитан ярлык «${rowName}» (ожидалось в столбце B, строка ${startRow}–${endRow}). ` +
+            `Нормализованная константа: «${normConst}». Найдено ярлыков: ${[...labelMap.keys()].join(', ')}.`,
+        );
+      }
+      readLabels.push(rowName);
+      return val;
+    };
+
+    return {
+      tradesCount: getOrFail(
+        config.TRADES_LABEL_TRADE_COUNT,
+        'Количество сделок',
+      ),
+      sumTransactions: getOrFail(
+        config.TRADES_LABEL_SUM_TRANSACTIONS,
+        'Сумма сделок',
+      ),
+      purchase: getOrFail(config.TRADES_LABEL_PURCHASE, 'Купля'),
+      sale: getOrFail(config.TRADES_LABEL_SALE, 'Продажа'),
+      difference: getOrFail(config.TRADES_LABEL_DIFFERENCE, 'Разница'),
+      commission: getOrFail(config.TRADES_LABEL_COMMISSION, 'Комиссия'),
+      balanceValue: getOrFail(
+        config.TRADES_LABEL_BALANCE_VALUE,
+        'Балансовая стоимость активов',
+      ),
+      freeCash: getOrFail(config.TRADES_LABEL_FREE_CASH, 'Ликвидные средства'),
+      marketValue: getOrFail(
+        config.TRADES_LABEL_MARKET_VALUE,
+        'Рыночная стоимость активов',
+      ),
+      payouts: getOrFail(
+        config.TRADES_LABEL_PAYOUTS,
+        'Выплаты: реинвест + комиссии',
+      ),
+      resultWithoutPayout: getOrFail(
+        config.TRADES_LABEL_RESULT_BEFORE_PAYOUT,
+        'Результат без учёта выплат',
+      ),
+      cleanResult: getOrFail(
+        config.TRADES_LABEL_CLEAN_RESULT,
+        'Прибыль/Убыток',
+      ),
+      investedNet: getOrFail(
+        config.TRADES_LABEL_INVESTED_NET,
+        'Внесено своих средств',
+      ),
+      resultPercent: getOrFail(
+        config.TRADES_LABEL_RESULT_PERCENT,
+        'Доля результата, % от внесённых',
+      ),
+      growthToZero: getOrFail(
+        config.TRADES_LABEL_GROWTH_TO_ZERO,
+        'Рост до нуля, %',
+      ),
+      readLabels,
+    };
+  }
+
+  /**
+   * Динамический парсинг объема лично внесенных средств по имени категории
+   * Если данные не найдены — выбрасывает ошибку
+   */
   public async parseInvestedFunds(): Promise<{ totalNet: number }> {
     const summary = await this.parseTradesSummary();
     return { totalNet: summary.investedNet };
   }
 
   /**
-    * Сквозной исторический анализ оборотов
+   * Сквозной исторический анализ оборотов
    * Читает данные напрямую из ячеек Excel по названиям строк
    */
-    public async parseHistoricalTradesAnalysis(): Promise<{
-      tradesCount: number;
-      totalPurchasesSum: number;
-      totalSalesSum: number;
-      totalWithdrawalsSum: number;
-      totalDepositsSum: number;
-      totalHistoricalCommission: number;
-      marketValue: number;
-      totalUnrealizedPnL: number;
-      realizedPnL: number;
-      profitC10: number;
-      profitC11: number;
-      totalPayouts: number;
-      averageMonthlyDeposit: number;
-      anomalousDepositsTotal: number;
-      currentMonthDeposits: number;
-      lastMonthDeposits: number;
-      currentYearDeposits: number;
-      lastYearDeposits: number;
-      allDeposits: Array<{ value: number; date: Date }>;
-      /** Выводы с датами из журнала «Средства» (для XIRR) */
-      withdrawalsWithDates: Array<{ value: number; date: Date }>;
-    }> {
+  public async parseHistoricalTradesAnalysis(): Promise<{
+    tradesCount: number;
+    totalPurchasesSum: number;
+    totalSalesSum: number;
+    totalWithdrawalsSum: number;
+    totalDepositsSum: number;
+    totalHistoricalCommission: number;
+    marketValue: number;
+    totalUnrealizedPnL: number;
+    realizedPnL: number;
+    profitC10: number;
+    profitC11: number;
+    totalPayouts: number;
+    averageMonthlyDeposit: number;
+    anomalousDepositsTotal: number;
+    currentMonthDeposits: number;
+    lastMonthDeposits: number;
+    currentYearDeposits: number;
+    lastYearDeposits: number;
+    allDeposits: Array<{ value: number; date: Date }>;
+    /** Выводы с датами из журнала «Средства» (для XIRR) */
+    withdrawalsWithDates: Array<{ value: number; date: Date }>;
+  }> {
     await this.loadWorkbook();
 
     // 1. Читаем сводку по точной карте B2:C16
@@ -3225,16 +3385,20 @@ export class XlsxParserModule {
     const totalSalesSum = summary.sale;
     const totalHistoricalCommission = summary.commission;
     const tradesCount = summary.tradesCount;
-    const profitC10 = summary.cleanResult;  // C13 — чистый итог
-    const profitC11 = summary.cleanResult;  // C13 — то же поле
+    const profitC10 = summary.cleanResult; // C13 — чистый итог
+    const profitC11 = summary.cleanResult; // C13 — то же поле
     const totalPayouts = summary.payouts;
     const resultWithoutPayout = summary.resultWithoutPayout; // C12
 
     console.log(
-      '[XLSX-PARSER] resultWithoutPayout(C12)=' + resultWithoutPayout +
-      ' cleanResult(C13)=' + summary.cleanResult +
-      ' payouts(C11)=' + summary.payouts +
-      ' investedNet(C14)=' + summary.investedNet,
+      '[XLSX-PARSER] resultWithoutPayout(C12)=' +
+        resultWithoutPayout +
+        ' cleanResult(C13)=' +
+        summary.cleanResult +
+        ' payouts(C11)=' +
+        summary.payouts +
+        ' investedNet(C14)=' +
+        summary.investedNet,
     );
 
     // 2. realizedPnL = C12 − unrealizedPnL (ЧИТАЕМ ИЗ КНИГИ, не вычисляем)
@@ -3434,7 +3598,8 @@ export class XlsxParserModule {
     const lastMonth = currentMonth === 0 ? 11 : currentMonth - 1;
     const lastMonthYear = currentMonth === 0 ? currentYear - 1 : currentYear;
 
-    // Сначала ищем строку "Итог" для общих сумм
+    // P2: ищем ПОСЛЕДНЕЕ вхождение "Итог" — первое может быть промежуточным
+    let lastTotalRow = -1;
     for (let r = range.s.r; r <= range.e.r; r++) {
       const cellA = sheet[XLSX.utils.encode_cell({ r, c: 0 })];
       if (!cellA) continue;
@@ -3443,12 +3608,14 @@ export class XlsxParserModule {
         .trim()
         .toLowerCase();
       if (cellText === 'итог' || cellText === 'итого') {
-        const cellD = sheet[XLSX.utils.encode_cell({ r, c: 3 })]; // ввод средств
-        const cellE = sheet[XLSX.utils.encode_cell({ r, c: 4 })]; // вывод средств
-        totalDeposits = this.parseValue(cellD?.v || 0);
-        totalWithdrawals = this.parseValue(cellE?.v || 0);
-        break;
+        lastTotalRow = r;
       }
+    }
+    if (lastTotalRow >= 0) {
+      const cellD = sheet[XLSX.utils.encode_cell({ r: lastTotalRow, c: 3 })]; // ввод средств
+      const cellE = sheet[XLSX.utils.encode_cell({ r: lastTotalRow, c: 4 })]; // вывод средств
+      totalDeposits = this.parseValue(cellD?.v || 0);
+      totalWithdrawals = this.parseValue(cellE?.v || 0);
     }
 
     // Суммируем по периодам из всех строк с 5-й (индекс 4)
@@ -3525,8 +3692,14 @@ export class XlsxParserModule {
   private parseOptionalTargetPercent(val: unknown): number | undefined {
     if (val === undefined || val === null) return undefined;
     if (typeof val === 'number') {
-      // NaN → undefined, 0 → 0, 15 → 15
-      return isNaN(val) ? undefined : val;
+      // NaN → undefined, 0 → 0 (EXIT)
+      if (isNaN(val)) return undefined;
+      // P2: конвертируем дробь в процент: 0.15 → 15
+      // 0 остаётся 0, 15 остаётся 15
+      if (val > 0 && val <= 1) {
+        return Math.round(val * 100 * 100) / 100;
+      }
+      return val;
     }
     if (typeof val === 'string') {
       const trimmed = val.trim();
@@ -3534,6 +3707,10 @@ export class XlsxParserModule {
       const normalized = trimmed.replace(',', '.');
       const parsed = parseFloat(normalized);
       if (isNaN(parsed)) return undefined;
+      // P2: конвертируем дробь в процент: "0.15" → 15
+      if (parsed > 0 && parsed <= 1) {
+        return Math.round(parsed * 100 * 100) / 100;
+      }
       return parsed;
     }
     return undefined;
@@ -3578,7 +3755,7 @@ export class XlsxParserModule {
   }
 
   /**
-    * Парсинг булева значения из Excel-колонки по нескольким возможным именам.
+   * Парсинг булева значения из Excel-колонки по нескольким возможным именам.
    * Поддерживает: true/false, 1/0, TRUE/FALSE, да/нет, yes/no
    * Default: false если колонка отсутствует.
    */
