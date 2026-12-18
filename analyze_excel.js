@@ -1,5 +1,7 @@
-const { readFileSync } = require('fs');
-const { XLSX } = require('xlsx');
+import { readFileSync } from 'node:fs';
+import * as XLSX from 'xlsx';
+
+const { sheet_to_json } = XLSX.utils;
 
 console.log('=== Анализ Excel файла портфеля ===\n');
 
@@ -8,7 +10,7 @@ try {
   console.log(`📂 Чтение файла: ${filePath}`);
   
   const dataBuffer = readFileSync(filePath);
-  const wb = new XLSX(dataBuffer);
+  const wb = XLSX.read(dataBuffer);
   
   console.log(`\n📊 Найдено листов: ${wb.SheetNames.length}`);
   wb.SheetNames.forEach(name => {
@@ -21,7 +23,7 @@ try {
   const sheetName = 'Сводная таблица';
   if (wb.SheetNames.includes(sheetName)) {
     const sheet = wb.Sheets[sheetName];
-    const jsonData = sheet.to_json();
+    const jsonData = sheet_to_json(sheet);
     
     console.log(`\nКоличество строк: ${jsonData.length}`);
     console.log('\n=== Первые 10 строк данных ===');

@@ -2995,7 +2995,7 @@ export class AiClient {
     }
 
     this.log.info(
-      `[AI] Доступные модели: ${availableModels.map((m) => m.name).join(', ')}`,
+      `[AI] Доступные модели: ${availableModels.map((m: AiModelConfig) => m.name).join(', ')}`,
     );
     this.log.info(`[AI] Попытка запроса к: ${CURRENT_AI_MODEL.name}...`);
 
@@ -3021,7 +3021,7 @@ export class AiClient {
     // Пробуем модели по очереди: circuit breaker + retry + fallback chain.
     // Каждый провайдер защищён собственным CircuitBreaker; после N ошибок
     // подряд цепь размыкается — провайдер пропускается без лишних вызовов.
-    const providers = availableModels.map((model) => ({
+    const providers = availableModels.map((model: AiModelConfig) => ({
       id: model.id,
       name: model.name,
       query: async (system: string, user: string): Promise<string> => {
@@ -3310,7 +3310,7 @@ export class AiClient {
 
     if (missingTickers.length > 0 && usedProviderName) {
       const usedProvider = providers.find(
-        (provider) => provider.name === usedProviderName,
+        (provider: { name: string }) => provider.name === usedProviderName,
       );
       if (usedProvider) {
         try {

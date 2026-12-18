@@ -1178,71 +1178,106 @@ export function postProcessAiText(
 // Сверка: если число помечено ярлыком (напр. «чистый итог»), оно должно совпадать
 // со значением в заголовке (напр. «Чистый итог −219 278,54»). Несовпадение → FAIL.
   const pLText = numericComparisonValidation.text;
-  // Поддерживаем оба минуса: ASCII (-) и Unicode (−, U+2212).
-  // Число может содержать пробелы-разделители тысяч: 68 714.
-  const pLLabelPattern = /([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)\s*₽/g;
-  let pLMatch;
-  const unlabeledNumbers: Array<{ number: string; position: number }> = [];
-  const mismatchedNumbers: Array<{ number: string; label: string; headerValue: string }> = [];
-  const labeledPatterns = [
-    /реализованн/,
-    /нереализованн/,
-    /чисты?й\s*итог/,
-    /прибыл/,
-    /убыток/,
-    /доход/,
-    /итогов/,
-    /результат/,
-    /срез/,
-    /просадк/,
-    /дефицит/,
-    /профицит/,
-    /P&L/,
-    /PL/,
-    /PnL/i,
-    /profit/i,
-    /loss/i,
-  ];
 
-  // 1. Извлекаем заголовочные значения: «Чистый итог −219 278,54» → {label: «чистый итог», value: 219278.54}
+  /**
+   * B29-фикс: извлекаем header-строку ТОЛЬКО из первой строки/предложения.
+   * Без этого headerPattern сканирует ВЕСЬ текст и находит ложные заголовки
+   * в нарративе: «реализованный P&L −271 930 ₽» → header {label: "p&l", value: 271930}.
+   * Затем число −234 970 ₽ в контексте ±30 символов захватывает "P&L" из соседней фразы,
+   * маркируется как "p&l", и сверяется с header "p&l" = 271930 → mismatch.
+   */
+  let _headerLineForB21: string;
+  if (pLText.includes('\n')) {
+    _headerLineForB21 = pLText.slice(0, pLText.indexOf('\n'));
+  } else {
+    const firstDot = pLText.indexOf('.');
+    if (firstDot > 0) {
+      _headerLineForB21 = pLText.slice(0, firstDot + 1);
+    } else {
+      _headerLineForB21 = pLText;
+    }
+  }
+
+  // 1. Извлекаем заголовочные значения ТОЛЬКО из header-строки:
+  // «Чистый итог −219 278,54» → {label: «чистый итог», value: 219278.54}
   // Заголовок может быть без ₽: «Чистый итог −219 278,54» или с ₽: «Чистый итог −219 278,54 ₽»
   const headerPattern = /([А-Яа-яA-Z\s]{2,30})\s*([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)(?:\s*₽)?/g;
   const headerValues: Array<{ label: string; value: number; position: number }> = [];
   let hMatch;
-  while ((hMatch = headerPattern.exec(pLText)) !== null) {
+  while ((hMatch = headerPattern.exec(_headerLineForB21)) !== null) {
     const rawLabel = hMatch[1]?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
     // Unicode минус (U+2212) → ASCII минус для parseFloat
     const rawNumber = hMatch[2]?.replace(/\u2212/g, '-').replace(/\s/g, '').replace(',', '.') ?? '0';
     const headerNumValue = Math.abs(Number.parseFloat(rawNumber));
-    console.log(`[B21] HEADER raw: label="${rawLabel}" numberRaw="${rawNumber}" value=${headerNumValue} pos=${hMatch.index}`);
     if (headerNumValue >= B21_PL_THRESHOLD_RUB) {
       headerValues.push({ label: rawLabel, value: headerNumValue, position: hMatch.index });
-      console.log(`[B21] HEADER ACCEPTED: label="${rawLabel}" value=${headerNumValue} pos=${hMatch.index}`);
     }
   }
 
+  /**
+   * Паттерны ярлыков P&L-метрик.
+   *
+   * ВАЖНО: НЕ добавляем паттерны типа /PL/, /P&L/, /PnL/, /profit/, /loss/ —
+   * они совпадают с тикерами (PLZL, PPL) и с общими терминами в нарративе.
+   * Пример: «реализованный P&L −271 930 ₽ и нереализованный P&L −166 778 ₽» —
+   * слово P&L здесь встречается в контексте числа −234 970, что порождает
+   * ложную маркировку.
+   *
+   * Используем только конкретные кириллические метрики: «чистый итог»,
+   * «реализованный убыток», «профицит» и т.п. — они не пересекаются
+   * с тикерами и с общими терминами.
+   *
+   * ВСЕ паттерны — case-insensitive (флаг i), иначе "Чистый итог" с заглавной
+   * буквы не совпадёт с /чисты?й\s*итог/ без флага i. Это было причиной
+   * ложных предупреждений: число −234 970 ₽ помечалось как «без ярлыка»,
+   * хотя в контексте было «Чистый итог — −234 970 ₽».
+   */
+  const labeledPatterns = [
+    /реализованн/i,
+    /нереализованн/i,
+    /чисты?й\s*итог/i,
+    /прибыл/i,
+    /убыток/i,
+    /доход/i,
+    /итогов/i,
+    /результат/i,
+    /срез/i,
+    /просадк/i,
+    /дефицит/i,
+    /профицит/i,
+  ];
+
+  // Поддерживаем оба минуса: ASCII (-) и Unicode (−, U+2212).
+  // Число может содержать пробелы-разделители тысяч: 68 714.
+  const pLLabelPattern = /([−-]\s*\d{1,3}(?:\s*\d{3})*(?:[.,]\d{1,2})?)\s*₽/g;
+  let pLMatch;
+  const unlabeledNumbers: Array<{ number: string }> = [];
+  const mismatchedNumbers: Array<{ number: string; label: string; headerValue: string }> = [];
+
+  // 2. Сканируем ВЕСЬ текст для поиска P&L-чисел ≥ порога
+  // Контекст ±80 символов: достаточно для фраз типа
+  // «Профицит по двум позициям (PLZL −41 901 ₽».
+  // С удалением /PL/ тикеры больше не совпадают с паттернами ярлыков —
+  // захват тикеров из контекста безопасен.
   while ((pLMatch = pLLabelPattern.exec(pLText)) !== null) {
     const rawNumber = pLMatch[1]?.replace(/\s/g, '') ?? '';
-    // Unicode минус (U+2212) → ASCII минус для parseFloat
     const asciiNumber = rawNumber.replace(/\u2212/g, '-');
     const numberValue = Math.abs(Number.parseFloat(asciiNumber.replace(',', '.')));
-    console.log(`[B21] match=${pLMatch[0]} rawNumber=${rawNumber} asciiNumber=${asciiNumber} value=${numberValue} text="${pLText}"`);
+
     // Только числа ≥ порога — кандидат на P&L
     if (numberValue < B21_PL_THRESHOLD_RUB) {
-      console.log(`[B21] SKIP: ${numberValue} < ${B21_PL_THRESHOLD_RUB}`);
       continue;
     }
+
     const contextStart = Math.max(0, pLMatch.index - 80);
     const contextEnd = Math.min(pLText.length, pLMatch.index + 80);
     const context = pLText.slice(contextStart, contextEnd);
     const isLabeled = labeledPatterns.some((p) => p.test(context));
-    console.log(`[B21] context="${context}" isLabeled=${isLabeled}`);
 
     if (!isLabeled) {
-      unlabeledNumbers.push({ number: pLMatch[1] ?? '', position: pLMatch.index });
+      unlabeledNumbers.push({ number: pLMatch[1] ?? '' });
     } else {
-      // 2. Сверяем: если помечено, проверяем совпадение с заголовком
-      // Извлекаем фактический текст ярлыка из контекста
+      // 3. Сверяем: если помечено, проверяем совпадение с заголовком
       const matchedPattern = labeledPatterns.find((p) => p.test(context));
       if (matchedPattern) {
         const matchResult = context.match(matchedPattern);
@@ -1263,7 +1298,6 @@ export function postProcessAiText(
               label: headerMatch.label,
               headerValue: String(headerMatch.value),
             });
-            console.log(`[B21] MISMATCH: ${pLMatch[1] ?? ''} labeled as "${headerMatch.label}" but header has ${headerMatch.value}`);
           }
         }
       }
@@ -1272,18 +1306,13 @@ export function postProcessAiText(
 
   // ─── B21 (доп.): unlabeled-vs-labeled cross-check ───
   // Если в нарративе есть число без ярлыка, а в шапке есть помеченная
-  // метрика с ДРУГИМ значением — это не просто «без ярлыка», а
-  // «ярлык не к тому числу» (LLM приписала метрику к wrong number).
-  // Проверяем каждое unlabeled число против ВСЕХ header-значений.
+  // метрика с ДРУГИМ значением — это «ярлык не к тому числу».
   if (headerValues.length > 0) {
     for (const item of unlabeledNumbers) {
       const rawNum = item.number.replace(/\s/g, '').replace(/\u2212/g, '-');
       const numVal = Math.abs(Number.parseFloat(rawNum.replace(',', '.')));
       if (!Number.isFinite(numVal)) continue;
 
-      // Ищем header, значение которого НЕ совпадает с unlabeled числом.
-      // Если ВСЕ header-значения совпадают — это не проблема.
-      // Если хотя бы один header отличается — потенциальный mismatch.
       const mismatchedHeader = headerValues.find((hv) => {
         const tolerance = Math.max(1, hv.value * 0.01);
         return Math.abs(numVal - hv.value) > tolerance;
@@ -1294,10 +1323,6 @@ export function postProcessAiText(
           label: mismatchedHeader.label,
           headerValue: String(mismatchedHeader.value),
         });
-        console.log(
-          `[B21] UNLABELED-MISMATCH: ${item.number} has no label ` +
-            `but header "${mismatchedHeader.label}" = ${mismatchedHeader.value}`,
-        );
       }
     }
   }

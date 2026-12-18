@@ -135,6 +135,30 @@ describe('B21: Golden-тест FACT_CHECK — P&L числа должны име
     );
     expect(mismatchWarning).toBeUndefined();
   });
+
+  it('«Профицит по двум позициям (PLZL −41 901 ₽, Селигдар10 −20 878 ₽)» → PASS (ярлык Профицит в контексте)', () => {
+    const assets: AssetAnalysis[] = [makeAsset()];
+    const result = postProcessAiText(
+      'Профицит по двум позициям (PLZL −41 901 ₽, Селигдар10 −20 878 ₽) в сумме 62 779 ₽.',
+      assets,
+    );
+    const b21Warnings = result.warnings.filter((w) =>
+      w.includes('[FACT_CHECK]') && w.includes('B21'),
+    );
+    expect(b21Warnings).toHaveLength(0);
+  });
+
+  it('«Чистый итог — −234 970 ₽» → PASS (case-insensitive ярлык)', () => {
+    const assets: AssetAnalysis[] = [makeAsset()];
+    const result = postProcessAiText(
+      'Чистый итог — −234 970 ₽, или −27,6% от вложений.',
+      assets,
+    );
+    const b21Warnings = result.warnings.filter((w) =>
+      w.includes('[FACT_CHECK]') && w.includes('B21'),
+    );
+    expect(b21Warnings).toHaveLength(0);
+  });
 });
 
 // ─── B29: Golden-тест FACT_CHECK — mismatch только при совпадении ярлыка ───
