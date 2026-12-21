@@ -39,6 +39,14 @@ export interface UserPolicy {
 /** Откуда взята действующая политика. */
 export type UserPolicySource = 'env' | 'file' | 'defaults' | 'empty';
 
+/** Структурированное предупреждение политики. */
+export interface PolicyWarning {
+  code: string;
+  severity: 'WARNING' | 'ERROR' | 'INFO';
+  message: string;
+  scope?: 'HEADER' | 'LOG';
+}
+
 /** Результат загрузки политики вместе с диагностикой. */
 export interface UserPolicyLoadResult {
   /** Действующая политика (с дополнением значений по умолчанию). */
@@ -50,7 +58,7 @@ export interface UserPolicyLoadResult {
   /** Источник действующих значений. */
   source: UserPolicySource;
   /** Предупреждения для отчёта (неполный файл, ошибка чтения и т.п.). */
-  warnings: string[];
+  warnings: PolicyWarning[];
   /** Есть ли хотя бы один действующий запрет. */
   restrictionsActive: boolean;
 }
@@ -150,30 +158,39 @@ export function loadUserPolicyWithMeta(): UserPolicyLoadResult {
       `noSellTickers=${(parsedFile.values.noSellTickers ?? []).join(',')} ` +
       `noSellAssetTypes=${(parsedFile.values.noSellAssetTypes ?? []).join(',')}`,
   );
-  const warnings: string[] = [];
+  const warnings: PolicyWarning[] = [];
 
   if (parsedFile.error) {
-    warnings.push(
-      `user-policy.json не прочитан (${parsedFile.error}) — тикерные запреты не применены`,
-    );
+    warnings.push({
+      code: 'POLICY_FILE_ERROR',
+      severity: 'ERROR',
+      message: `user-policy.json не прочитан (${parsedFile.error}) — тикерные запреты не применены`,
+    });
   } else if (parsedFile.exists) {
     if (!parsedFile.values.noSellTickers?.length) {
-      warnings.push(
-        'user-policy.json: noSellTickers не задан или пуст — тикерные запреты не действуют; ' +
+      warnings.push({
+        code: 'NO_SELL_TICKERS_UNSET',
+        severity: 'WARNING',
+        message: 'noSellTickers не задан или пуст — тикерные запреты не действуют; ' +
           'задайте список в файле или через PORTFOLIO_NO_SELL_TICKERS',
-      );
+      });
     }
     if (!parsedFile.values.noSellAssetTypes?.length) {
-      warnings.push(
-        'user-policy.json: noSellAssetTypes не задан или пуст — применены значения по умолчанию (О, Облигация)',
-      );
+      warnings.push({
+        code: 'NO_SELL_UNSET',
+        severity: 'WARNING',
+        message: 'noSellAssetTypes не задан — продажи всех типов активов разрешены. ' +
+          'Задайте явный список в user-policy.json, если нужна блокировка (например, ["О", "Облигация"]).',
+      });
     }
   } else {
     // Файла нет — это не ошибка, но и не повод молча терять тикерные запреты.
-    warnings.push(
-      'user-policy.json не найден — тикерные запреты не настроены; ' +
+    warnings.push({
+      code: 'POLICY_FILE_MISSING',
+      severity: 'WARNING',
+      message: 'user-policy.json не найден — тикерные запреты не настроены; ' +
         'действуют только запреты по типам активов',
-    );
+    });
   }
 
   let source: UserPolicySource = parsedFile.exists ? 'file' : 'defaults';
@@ -206,10 +223,12 @@ export function loadUserPolicyWithMeta(): UserPolicyLoadResult {
     policy.noSellTickers.length > 0 || policy.noSellAssetTypes.length > 0;
   if (!restrictionsActive) {
     source = 'empty';
-    warnings.push(
-      'Пользовательская политика не содержит действующих запретов: ' +
+    warnings.push({
+      code: 'NO_RESTRICTIONS_ACTIVE',
+      severity: 'INFO',
+      message: 'Пользовательская политика не содержит действующих запретов: ' +
         'продажи не блокируются',
-    );
+    });
   }
 
   const result: UserPolicyLoadResult = {
@@ -224,7 +243,8 @@ export function loadUserPolicyWithMeta(): UserPolicyLoadResult {
   cached = result;
 
   for (const warning of warnings) {
-    console.warn(`[UserPolicy] ${warning}`);
+    const msg = warning.message;
+    console.warn(`[UserPolicy] ${msg}`);
   }
 
   return result;

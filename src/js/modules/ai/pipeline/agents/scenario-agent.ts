@@ -438,7 +438,7 @@ export class ScenarioAgent extends AgentBase {
       // S4 без изменений = гибкий сценарий без действий
       scenarios.push({
         ...flexible,
-        title: 'Гибкий — докупка дефицита с продажей прибыльных позиций',
+        title: 'Гибкий — докупка дефицита с продажей профицитных позиций',
         changes: [],
         rationale: 'Гибкий сценарий: нет достаточного финансирования для изменений.',
       });
@@ -449,7 +449,7 @@ export class ScenarioAgent extends AgentBase {
         .sort((a, b) => (b.deficitRub ?? 0) - (a.deficitRub ?? 0));
       const budgetReason = buyCandidates.length === 0
         ? 'Нет активов со статусом BUY и дефицитом.'
-        : `Бюджет ${Math.round(freeCash).toLocaleString('ru-RU')} ₽ ниже порога ${Math.round(this.minBudgetRub).toLocaleString('ru-RU')} ₽; прибыльные позиции для продажи отсутствуют или заблокированы.`;
+        : `Бюджет ${Math.round(freeCash).toLocaleString('ru-RU')} ₽ ниже порога ${Math.round(this.minBudgetRub).toLocaleString('ru-RU')} ₽; профицитные позиции для продажи есть, но обе убыточные — продажа означает фиксацию убытка ради структуры. Заблокированы политикой no-sell.`;
       scenarios.push({
         id: 'S4_flexible',
         title: 'Гибкий — нет достаточного финансирования',
@@ -989,7 +989,7 @@ export class ScenarioAgent extends AgentBase {
 
     const changes: ScenarioChange[] = [];
 
-    // Финансирование: сначала свободные средства, затем прибыльные позиции
+    // Финансирование: сначала свободные средства, затем профицитные позиции
     let budget = Math.max(0, freeCash);
     const sellAsset = sellCandidates[0];
     if (budget < this.minBudgetRub && sellAsset) {

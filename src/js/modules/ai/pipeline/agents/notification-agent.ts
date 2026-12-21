@@ -375,11 +375,11 @@ export class NotificationAgent extends AgentBase {
       (sum, a) => sum + (a.totalLiquidationValue || 0),
       0,
     );
+    // Суммируем НКД по всем облигациям для разделения чистой/грязной цены
     const marketValueUnavailable = !(totalLiqValue > 0);
     const currentAssets = marketValueUnavailable
       ? 0
       : Math.round((totalLiqValue + data.macroGoals.freeCash) * 100) / 100;
-    const totalVal = currentAssets;
     // C11 (Чистый итог) = C9 − чистые вложенные средства (пересчитывается от C9).
     const totalNetProfitRub = marketValueUnavailable
       ? 0
@@ -427,8 +427,8 @@ export class NotificationAgent extends AgentBase {
           // realizedPnL может быть 0 — это корректно, когда C12 ≈ unrealizedPnL
           // Старый check "realizedPnL=0 при trades>0" убран: unrealizedPnL теперь читается из QUIK
         }
-        // Check 1: Чистый итог (C11) = totalVal − investedNet
-        const expectedNetProfit = totalVal - data.investedFunds.totalNet;
+        // Check 1: Чистый итог (C11) = currentAssets − investedNet
+        const expectedNetProfit = currentAssets - data.investedFunds.totalNet;
         const netDiff = Math.abs(totalNetProfitRub - expectedNetProfit);
         if (netDiff > INVARIANT_TOLERANCE) {
           throw new NotificationAgent.InvariantError(
@@ -603,7 +603,7 @@ export class NotificationAgent extends AgentBase {
       assetsAnalysis,
       stockQuotes,
       {
-        totalVal,
+        totalVal: currentAssets,
         freeCash: data.macroGoals.freeCash,
         marketValueUnavailable,
         marketValueWarningHtml,
@@ -702,8 +702,15 @@ export class NotificationAgent extends AgentBase {
       (sum, a) => sum + (a.totalLiquidationValue || 0),
       0,
     );
+    const totalNkd = data.aggregated.reduce(
+      (sum, a) => sum + (a.nkdRub || 0),
+      0,
+    );
+    const cleanSecurities = totalLiqValue - totalNkd;
     const marketValueUnavailable = !(totalLiqValue > 0);
-    const totalVal = totalLiqValue;
+    const currentAssets = marketValueUnavailable
+      ? 0
+      : Math.round((totalLiqValue + data.macroGoals.freeCash) * 100) / 100;
     const stocksPct = this.calcStocksPercent(assetsAnalysis);
     const bondsPct = this.calcBondsPercent(assetsAnalysis);
 
@@ -757,8 +764,11 @@ export class NotificationAgent extends AgentBase {
 
     const mdData = getMarkdownTemplate(
       new Date().toLocaleDateString('ru-RU'),
-      marketValueUnavailable ? '—' : totalVal.toLocaleString('ru-RU'),
-      macroGoals.freeCash.toLocaleString('ru-RU'),
+      marketValueUnavailable ? '—' : cleanSecurities.toLocaleString('ru-RU'),
+      marketValueUnavailable ? '—' : totalNkd.toLocaleString('ru-RU'),
+      marketValueUnavailable ? '—' : totalLiqValue.toLocaleString('ru-RU'),
+      marketValueUnavailable ? '—' : macroGoals.freeCash.toLocaleString('ru-RU'),
+      marketValueUnavailable ? '—' : currentAssets.toLocaleString('ru-RU'),
       stocksPct,
       bondsPct,
       assetsListMd +
@@ -1505,26 +1515,27 @@ export class NotificationAgent extends AgentBase {
           }
         })();
         const yieldLine = floating
-          ? `Текущая доходность: ${
-              bondCard.currentYield != null
-                ? bondCard.currentYield.toFixed(2) + '%'
+          ? `Текущая доходность по купону; YTM = ${
+              bondCard.ytm != null
+                ? bondCard.ytm.toFixed(2) + '%'
                 : 'недоступна'
-            }. YTM — проекция при предположении неизменной ставки ` +
+            } — проекция при предположении неизменной ставки ` +
             `(методика: ${bondCard.ytmMethod ?? 'FLOATER_ASSUMED_CONSTANT_RATE'}), ` +
-            'не доходность к погашению.' +
+            'НЕ доходность к погашению.' +
             yieldSourceLabel
           : bondCard.dataQuality === 'MISSING' ||
               (isUnknownCoupon && bondCard.dataQuality === 'PARTIAL')
             ? 'Нет подтверждённых данных по доходности'
             : bondCard.ytm != null
-              ? `Доходность к погашению: ${bondCard.ytm.toFixed(2)}%` +
+              ? `Доходность к погашению: ${bondCard.ytm.toFixed(2)}% (Excel, колонка доходности).` +
                 (bondCard.ytmMethod
                   ? ` (методика: ${bondCard.ytmMethod})`
-                  : '') +
-                yieldSourceLabel
+                  : '')
               : 'Доходность к погашению: недоступна';
         const ratingLine = bondCard.creditRating
-          ? `Рейтинг ${bondCard.creditRating.agency}: ${bondCard.creditRating.rating} (прогноз: ${bondCard.creditRating.outlook})`
+          ? bondCard.creditRating.agency === 'Smart-Lab'
+            ? `Рейтинг сообщества Smart-Lab: ${bondCard.creditRating.rating} (прогноз: ${bondCard.creditRating.outlook}) — неформальный индикатор настроения участников, не является кредитным рейтингом агентства`
+            : `Рейтинг ${bondCard.creditRating.agency}: ${bondCard.creditRating.rating} (прогноз: ${bondCard.creditRating.outlook})`
           : 'Рейтинг: нет подтверждённых данных';
         const creditAsOf = bondCard.creditAsOf
           ? new Date(bondCard.creditAsOf).toLocaleDateString('ru-RU')

@@ -278,9 +278,11 @@ export function buildBondFinalAssessment(params: {
       `(${creditAssessment.source}, ${formatCreditAsOf(creditAssessment.asOfDate)})`,
   );
   if (creditAssessment.rating) {
+    const isSmartLab = creditAssessment.rating.agency === 'Smart-Lab';
     rationaleParts.push(
-      `Рейтинг ${creditAssessment.rating.agency}: ${creditAssessment.rating.rating} ` +
-        `(прогноз: ${creditAssessment.rating.outlook})`,
+      isSmartLab
+        ? `Рейтинг сообщества Smart-Lab: ${creditAssessment.rating.rating} (прогноз: ${creditAssessment.rating.outlook}) — неформальный индикатор, не кредитный рейтинг агентства`
+        : `Рейтинг ${creditAssessment.rating.agency}: ${creditAssessment.rating.rating} (прогноз: ${creditAssessment.rating.outlook})`,
     );
   }
   if (isDefaultOrRestructuring(creditAssessment)) {

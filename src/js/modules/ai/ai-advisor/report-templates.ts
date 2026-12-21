@@ -5,18 +5,25 @@
  * ценных бумаг, свободные средства, текущий сплит по классам активов
  * и перечень защитных лимитов/дефицитов по инструментам.
  *
- * @param date       Дата анализа (строка, уже отформатированная).
- * @param totalVal   Рыночная стоимость ценных бумаг, руб. (строка).
- * @param freeCash   Свободные средства, руб. (строка).
- * @param stocks     Доля акций в сплите, %.
- * @param bonds      Доля облигаций в сплите, %.
- * @param assetsList Markdown-список анализа лимитов/дефицитов по инструментам.
+ * @param date               Дата анализа (строка, уже отформатированная).
+ * @param cleanSecurities    Бумаги по чистой цене, руб.
+ * @param accruedInterest    НКД, руб.
+ * @param dirtySecurities    Бумаги по грязной цене (чистая + НКД), руб.
+ * @param cash               Свободные средства, руб.
+ * @param totalCapital       Полный капитал (грязная оценка + кэш), руб.
+ * @param stocks             Доля акций в сплите, %.
+ * @param bonds              Доля облигаций в сплите, %.
+ * @param assetsList         Markdown-список анализа лимитов/дефицитов по инструментам.
+ * @param buildId            Идентификатор сборки (опционально).
  * @returns Полный markdown-текст отчёта.
  */
 export function getMarkdownTemplate(
   date: string,
-  totalVal: string,
-  freeCash: string,
+  cleanSecurities: string,
+  accruedInterest: string,
+  dirtySecurities: string,
+  cash: string,
+  totalCapital: string,
   stocks: number,
   bonds: number,
   assetsList: string,
@@ -27,13 +34,21 @@ export function getMarkdownTemplate(
     '**Дата анализа:** ' +
     date +
     '\n' +
-    '**Рыночная стоимость ценных бумаг (без свободных средств):** ' +
-    totalVal +
+    '**Бумаги (чистая цена):** ' +
+    cleanSecurities +
     ' руб.\n' +
-    '**Свободные средства:** ' +
-    freeCash +
+    '**НКД (ожидаемые поступления, не денежный поток):** ' +
+    accruedInterest +
     ' руб.\n' +
-    '**Текущие активы (C9) = ценные бумаги + свободные средства.**\n' +
+    '**Бумаги (грязная оценка = чистая + НКД):** ' +
+    dirtySecurities +
+    ' руб.\n' +
+    '**Кэш:** ' +
+    cash +
+    ' руб.\n' +
+    '**Полный капитал:** ' +
+    totalCapital +
+    ' руб.\n' +
     (buildId ? '**Сборка:** build: ' + buildId + '\n' : '') +
     '\n' +
     '## 📈 Текущий сплит классов активов\n' +

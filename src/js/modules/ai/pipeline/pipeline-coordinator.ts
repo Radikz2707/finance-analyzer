@@ -868,7 +868,7 @@ export class PipelineCoordinator {
         const userPolicyLoad = loadUserPolicyWithMeta();
         if (userPolicyLoad.warnings.length > 0) {
           console.warn(
-            `[Pipeline] user-policy: ${userPolicyLoad.warnings.join('; ')}`,
+            `[Pipeline] user-policy: ${userPolicyLoad.warnings.map((w) => typeof w === 'string' ? w : w.message).join('; ')}`,
           );
         }
         const userPolicy = userPolicyLoad.policy;
@@ -953,7 +953,7 @@ export class PipelineCoordinator {
             dataOutput.investedFunds?.averageMonthlyDeposit ?? 0,
           noSellTickers: userPolicy.noSellTickers,
           noSellAssetTypes: userPolicy.noSellAssetTypes,
-          policyWarnings: userPolicyLoad.warnings,
+          policyWarnings: userPolicyLoad.warnings.map((w) => typeof w === 'string' ? w : w.message),
           bondYields,
           // LTM-купонная доходность: totalCouponsGross / allocationBaseValue × 100
           bondLtmYieldPercent:

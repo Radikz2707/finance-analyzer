@@ -60,7 +60,7 @@ describe('user-policy', () => {
 
     expect(result.policy.noSellTickers).toEqual([]);
     expect(result.policy.noSellAssetTypes).toEqual([]);
-    expect(result.warnings.join(' ')).toMatch(/тикерные запреты не настроены/i);
+    expect(result.warnings.some(w => w.message.includes('тикерные запреты не настроены'))).toBe(true);
     // Нет действующих запретов → restrictionsActive=false
     expect(result.restrictionsActive).toBe(false);
   });
